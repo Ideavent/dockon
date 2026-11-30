@@ -18,7 +18,7 @@ $packages = @(
        Url = 'https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip'
        Hash = 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f' },
     @{ Name = 'php'; File = 'php.zip'; Prefix = ''; Binary = 'php-cgi.exe'; Algorithm = 'SHA256'
-       Url = 'https://windows.php.net/downloads/releases/php-8.5.12-1-nts-Win32-vs17-x64.zip'
+       Url = 'https://windows.php.net/downloads/releases/archives/php-8.5.12-1-nts-Win32-vs17-x64.zip'
        Hash = '2a36a2edcb7a5b9252f638fd5e4cf84d7f6e066092654220dc0b63e5cf4e9723' },
     @{ Name = 'mysql'; File = 'mysql.zip'; Prefix = 'mysql-8.4.13-winx64'; Binary = 'bin/mysqld.exe'; Algorithm = 'SHA256'
        Url = 'https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.13-winx64.zip'
