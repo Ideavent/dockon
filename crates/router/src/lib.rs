@@ -90,6 +90,47 @@ pub fn loopback_port_available(port: u16) -> bool {
         && TcpListener::bind(addresses[0]).is_ok()
 }
 
+fn dedicated_port_available(port: u16) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let addr = SocketAddr::from((dockon_core::WINDOWS_WEBMAIL_IP, port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_err()
+        && TcpListener::bind(addr).is_ok()
+}
+
+fn holds_dedicated(config: &str, standard: u16) -> bool {
+    let port_suffix = format!(":{standard} {{");
+    let dedicated_bind = format!("bind {}", dockon_core::WINDOWS_WEBMAIL_IP);
+    let combined_bind = format!(" {}", dockon_core::WINDOWS_WEBMAIL_IP);
+    let mut in_standard_block = false;
+    for line in config.lines() {
+        let trimmed = line.trim();
+        if trimmed.ends_with('{') {
+            in_standard_block = trimmed.contains(&port_suffix);
+        } else if trimmed == "}" {
+            in_standard_block = false;
+        } else if in_standard_block
+            && (trimmed == dedicated_bind
+                || (trimmed.starts_with("bind ") && trimmed.ends_with(&combined_bind)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn dedicated_availability(state: &Inner) -> (bool, bool) {
+    if !cfg!(windows) {
+        return (false, false);
+    }
+    let http = (state.instance.is_some() && holds_dedicated(&state.config, 80))
+        || dedicated_port_available(80);
+    let https = (state.instance.is_some() && holds_dedicated(&state.config, 443))
+        || dedicated_port_available(443);
+    (http, https)
+}
+
 impl Router {
     pub fn new(root: PathBuf, runtimes: Arc<RuntimeManager>) -> Result<Self> {
         std::fs::create_dir_all(root.join("router"))?;
@@ -127,8 +168,19 @@ impl Router {
         self.directory()
             .join("storage/pki/authorities/local/root.crt")
     }
-    fn render(&self, settings: &RouterSettings, projects: &[Project]) -> Result<String> {
-        render_config(&self.directory(), &self.marker, settings, projects)
+    fn render_for(
+        &self,
+        state: &Inner,
+        settings: &RouterSettings,
+        projects: &[Project],
+    ) -> Result<String> {
+        render_config_with_dedicated(
+            &self.directory(),
+            &self.marker,
+            settings,
+            projects,
+            dedicated_availability(state),
+        )
     }
     pub async fn status(&self) -> Result<Status> {
         let mut state = self.inner.lock().await;
@@ -225,7 +277,17 @@ impl Router {
         self.runtime_manifest(settings, &path, false).await
     }
     pub async fn plan(&self, settings: RouterSettings, projects: &[Project]) -> Result<Plan> {
-        let config = self.render(&settings, projects)?;
+        let dedicated = {
+            let state = self.inner.lock().await;
+            dedicated_availability(&state)
+        };
+        let config = render_config_with_dedicated(
+            &self.directory(),
+            &self.marker,
+            &settings,
+            projects,
+            dedicated,
+        )?;
         self.validate(&settings, &config).await?;
         let mut state = self.inner.lock().await;
         state.pending.retain(|_, v| v.expires > Instant::now());
@@ -281,7 +343,23 @@ impl Router {
         let result = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 if instance.child.try_wait()?.is_some() {
-                    bail!("Caddy exited during startup; see router logs");
+                    let tail: Vec<_> = self
+                        .logs
+                        .lock()
+                        .await
+                        .iter()
+                        .rev()
+                        .take(5)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    let detail = tail.join(" | ");
+                    if detail.is_empty() {
+                        bail!("Caddy exited during startup; see router logs");
+                    }
+                    bail!("Caddy exited during startup: {detail}");
                 }
                 if self.probe(settings).await.is_ok() {
                     return Ok::<_, anyhow::Error>(());
@@ -381,7 +459,7 @@ impl Router {
             .remove(token)
             .context("Router plan token is unknown or already used")?;
         if pending.expires < Instant::now()
-            || self.render(&pending.settings, projects)? != pending.config
+            || self.render_for(&state, &pending.settings, projects)? != pending.config
         {
             bail!("Router plan expired or project state changed; preview it again");
         }
@@ -432,7 +510,7 @@ impl Router {
             .settings
             .clone()
             .context("Running router has no settings")?;
-        let config = self.render(&settings, projects)?;
+        let config = self.render_for(&state, &settings, projects)?;
         if config != state.config && state.failed_config.as_deref() != Some(&config) {
             if let Err(error) = self.replace(&mut state, &settings, &config).await {
                 state.failed_config = Some(config);
@@ -456,11 +534,28 @@ impl Router {
     }
 }
 
+#[cfg(test)]
 fn render_config(
     directory: &Path,
     marker: &str,
     settings: &RouterSettings,
     projects: &[Project],
+) -> Result<String> {
+    render_config_with_dedicated(
+        directory,
+        marker,
+        settings,
+        projects,
+        (cfg!(windows), cfg!(windows)),
+    )
+}
+
+fn render_config_with_dedicated(
+    directory: &Path,
+    marker: &str,
+    settings: &RouterSettings,
+    projects: &[Project],
+    (dedicated_http, dedicated_https): (bool, bool),
 ) -> Result<String> {
     let supported = |port, standard| port >= 1024 || (cfg!(windows) && port == standard);
     if !supported(settings.http_port, 80)
@@ -539,7 +634,12 @@ fn render_config(
         let tls = if route.https { " tls internal\n" } else { "" };
         let dedicated = cfg!(windows) && !route.domain.ends_with(".localhost");
         let standard = if route.https { 443 } else { 80 };
-        let project_bind = if dedicated && port == standard {
+        let dedicated_available = if route.https {
+            dedicated_https
+        } else {
+            dedicated_http
+        };
+        let project_bind = if dedicated && dedicated_available && port == standard {
             format!("{bind} {}", dockon_core::WINDOWS_WEBMAIL_IP)
         } else {
             bind.to_owned()
@@ -547,7 +647,7 @@ fn render_config(
         result.push_str(&format!(
             "{addresses} {{\n bind {project_bind}\n header X-Dockon-Router {marker}\n{tls}{upstream}}}\n",
         ));
-        if dedicated && port != standard {
+        if dedicated && dedicated_available && port != standard {
             result.push_str(&format!(
                 "{scheme}://{}:{standard} {{\n bind {}\n header X-Dockon-Router {marker}\n{tls}{upstream}}}\n",
                 route.domain,
@@ -600,14 +700,14 @@ fn render_config(
                 ));
             }
             let alias = settings.webmail_alias(route, project);
-            if cfg!(windows) && !domain.ends_with(".localhost") {
+            if cfg!(windows) && dedicated_http && !domain.ends_with(".localhost") {
                 result.push_str(&format!(
                     "http://{domain}:80 {{\n bind {}\n header X-Dockon-Router {marker}\n{upstream}}}\n",
                     dockon_core::WINDOWS_WEBMAIL_IP,
                 ));
             }
             let mut addresses = Vec::new();
-            if !cfg!(windows) || domain.ends_with(".localhost") {
+            if !(cfg!(windows) && dedicated_http) || domain.ends_with(".localhost") {
                 addresses.push(format!("http://{domain}:{}", settings.http_port));
             }
             if validate_domain(&alias).is_ok() && domains.insert(alias.clone()) {
@@ -922,5 +1022,38 @@ mod tests {
             },
         ]);
         assert!(render_config(dir, "marker-mail", &conflict, &[with_mail, other]).is_err());
+    }
+
+    #[test]
+    fn render_skips_windows_standard_port_blocks_when_dedicated_ports_unavailable() {
+        let dir = Path::new("/tmp/dockon-router-dedicated");
+        let app = test_project("shop", State::Running, Some(3001), Some(8025));
+        let settings = test_settings(vec![dockon_core::ProjectRoute {
+            project_id: "shop".into(),
+            domain: "shop.test".into(),
+            https: true,
+        }]);
+        let config = render_config_with_dedicated(
+            dir,
+            "marker-ded",
+            &settings,
+            std::slice::from_ref(&app),
+            (false, false),
+        )
+        .unwrap();
+        assert!(config.contains("https://shop.test:8443"));
+        assert!(!config.contains("https://shop.test:443 {"));
+        assert!(!config.contains("http://webmail.shop.test:80 {"));
+        assert!(config.contains("http://webmail.shop.test:8080"));
+        assert!(!holds_dedicated(&config, 80));
+        assert!(!holds_dedicated(&config, 443));
+
+        let with_dedicated =
+            render_config_with_dedicated(dir, "marker-ded", &settings, &[app], (true, true))
+                .unwrap();
+        if cfg!(windows) {
+            assert!(holds_dedicated(&with_dedicated, 80));
+            assert!(holds_dedicated(&with_dedicated, 443));
+        }
     }
 }
