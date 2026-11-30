@@ -54,7 +54,7 @@ export async function verifyProfile(h, installation) {
     "app",
   );
   if (installation.runtime === "python") {
-    const venv = join(privateData, "venv");
+    const venv = join(privateData, "venvs", installation.executable_hash);
     const executable = join(
       venv,
       process.platform === "win32" ? "Scripts/python.exe" : "bin/python",

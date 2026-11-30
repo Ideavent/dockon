@@ -21,6 +21,11 @@ const originalHosts = await readFile(hostsPath);
 let conflict;
 try {
   await h.launch();
+  for (const id of ["route-a", "route-b"]) {
+    assert.equal((await h.register(h.manifest(id))).ok, true);
+    await h.action("start", id);
+  }
+  await pause(500);
   let caddy;
   if (process.env.DOCKON_CADDY_EXECUTABLE)
     caddy = await h.call("runtime_use_system", {
@@ -42,9 +47,8 @@ try {
       (r) => r.runtime === "caddy",
     );
   }
-  for (const id of ["route-a", "route-b"]) {
-    assert.equal((await h.register(h.manifest(id))).ok, true);
-    await h.action("start", id);
+  if ((await h.call("router_status")).running) {
+    await h.call("router_stop");
   }
   const settings = {
     runtime_installation: caddy.id,
@@ -95,7 +99,12 @@ try {
     hostsPreview.target.replaceAll("\\", "/").toLowerCase(),
     hostsPath.toLowerCase(),
   );
-  assert.match(hostsPreview.after, /127\.0\.0\.1 first\.test/);
+  assert.match(
+    hostsPreview.after,
+    process.platform === "win32"
+      ? /127\.77\.0\.1 first\.test/
+      : /127\.0\.0\.1 first\.test/,
+  );
   const trustPreview = await h.call("system_plan", { action: "trust_ca" });
   assert.equal(trustPreview.fingerprint.length, 64);
   if (process.platform === "win32") assert.match(trustPreview.before, /false/);
