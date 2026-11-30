@@ -10,7 +10,7 @@ import {
   type CacheService,
 } from "../runtimes/CacheSettings";
 import { InstallVersion } from "../runtimes/InstallVersion";
-import { runtimeNames } from "../runtimes/RuntimePage";
+import { isProjectWebServer, runtimeNames } from "../runtimes/RuntimePage";
 
 import {
   DatabaseSnapshots,
@@ -26,6 +26,7 @@ type Installation = {
   runtime: string;
   version: string;
   platform: string;
+  source: string;
 };
 type ProjectTools = {
   composer?: string | null;
@@ -170,8 +171,7 @@ export function ProjectSettings({
   const choices =
     runtimes.data?.filter((entry) =>
       isWebProfile
-        ? entry.runtime === "nginx" ||
-          (entry.runtime === "apache" && entry.platform.startsWith("windows-"))
+        ? isProjectWebServer(entry)
         : entry.runtime === selected?.runtime,
     ) ?? [];
   const php =

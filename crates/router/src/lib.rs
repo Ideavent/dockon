@@ -128,170 +128,7 @@ impl Router {
             .join("storage/pki/authorities/local/root.crt")
     }
     fn render(&self, settings: &RouterSettings, projects: &[Project]) -> Result<String> {
-        let supported = |port, standard| port >= 1024 || (cfg!(windows) && port == standard);
-        if !supported(settings.http_port, 80)
-            || !supported(settings.https_port, 443)
-            || settings.http_port == settings.https_port
-        {
-            bail!("Choose distinct web ports. Windows supports HTTP 80 and HTTPS 443, or ports from 1024 through 65535.");
-        }
-        if settings.routes.is_empty() || settings.routes.len() > 100 {
-            bail!("Configure between 1 and 100 routes");
-        }
-        let mut domains: BTreeSet<String> = settings
-            .routes
-            .iter()
-            .map(|route| route.domain.clone())
-            .collect();
-        if domains.len() != settings.routes.len() {
-            bail!("Domains and projects must be unique in router settings");
-        }
-        let mut ids = BTreeSet::new();
-        let bind = if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
-            "127.0.0.1 ::1"
-        } else {
-            "127.0.0.1"
-        };
-        let storage = dunce::simplified(&self.directory().join("storage"))
-            .to_string_lossy()
-            .replace('\\', "/");
-        if storage.contains(['"', '\n', '\r', '{', '}', '$']) {
-            bail!("Router storage path contains unsupported configuration characters");
-        }
-        let mut result=format!("{{\n admin off\n persist_config off\n auto_https disable_redirects\n skip_install_trust\n storage file_system {{\n  root \"{storage}\"\n }}\n}}\n");
-        for route in &settings.routes {
-            validate_domain(&route.domain)?;
-            if !ids.insert(&route.project_id) {
-                bail!("Domains and projects must be unique in router settings");
-            }
-            let project = projects
-                .iter()
-                .find(|p| p.manifest.id == route.project_id)
-                .context("Route refers to an unregistered project")?;
-            if !matches!(project.manifest.health, HealthCheck::Http { .. })
-                && !project.has_mailpit()
-            {
-                bail!("Only HTTP projects can use web routing");
-            }
-            let (scheme, port) = if route.https {
-                ("https", settings.https_port)
-            } else {
-                ("http", settings.http_port)
-            };
-            let mut addresses = format!("{scheme}://{}:{port}", route.domain);
-            if let Some(alias) = settings.workspace_alias(route, project) {
-                addresses.push_str(&format!(", {scheme}://{alias}:{port}"));
-            }
-            let upstream = if matches!(project.manifest.health, HealthCheck::Http { .. })
-                && matches!(project.state, State::Running | State::Degraded)
-            {
-                let upstream = project.port.context("Running project has no bound port")?;
-                if [settings.http_port, settings.https_port].contains(&upstream) {
-                    bail!("Router ports conflict with a project upstream");
-                }
-                if project
-                    .manifest
-                    .template
-                    .as_deref()
-                    .is_some_and(|template| {
-                        template.starts_with("vite-") || template.starts_with("django")
-                    })
-                {
-                    format!(" reverse_proxy 127.0.0.1:{upstream} {{\n  header_up Host 127.0.0.1:{upstream}\n }}\n")
-                } else {
-                    format!(" reverse_proxy 127.0.0.1:{upstream}\n")
-                }
-            } else {
-                " respond \"Project is stopped in Dockon\" 503\n".into()
-            };
-            let tls = if route.https { " tls internal\n" } else { "" };
-            let dedicated = cfg!(windows) && !route.domain.ends_with(".localhost");
-            let standard = if route.https { 443 } else { 80 };
-            let project_bind = if dedicated && port == standard {
-                format!("{bind} {}", dockon_core::WINDOWS_WEBMAIL_IP)
-            } else {
-                bind.to_owned()
-            };
-            result.push_str(&format!(
-                "{addresses} {{\n bind {project_bind}\n header X-Dockon-Router {}\n{tls}{upstream}}}\n",
-                self.marker
-            ));
-            if dedicated && port != standard {
-                result.push_str(&format!(
-                    "{scheme}://{}:{standard} {{\n bind {}\n header X-Dockon-Router {}\n{tls}{upstream}}}\n",
-                    route.domain, dockon_core::WINDOWS_WEBMAIL_IP, self.marker
-                ));
-            }
-            if project.has_mailpit() {
-                let smtp_domain = format!("mail.{}", route.domain);
-                let domain = format!("webmail.{}", route.domain);
-                for name in [&smtp_domain, &domain] {
-                    validate_domain(name)?;
-                    if !domains.insert(name.clone()) {
-                        bail!("Mail address {name} conflicts with another route");
-                    }
-                }
-                let upstream = if let Some(mail) = project
-                    .services
-                    .iter()
-                    .find(|service| service.id == "mailpit" && service.state == State::Running)
-                {
-                    if [settings.http_port, settings.https_port].contains(&mail.port) {
-                        bail!("Router ports conflict with the project mail server");
-                    }
-                    format!(
-                        " reverse_proxy 127.0.0.1:{} {{\n  header_up Host 127.0.0.1\n }}\n",
-                        mail.port
-                    )
-                } else {
-                    " respond \"Project mail is stopped in Dockon\" 503\n".into()
-                };
-                if cfg!(windows) && !smtp_domain.ends_with(".localhost") {
-                    let ip = dockon_core::project_smtp_ip(&route.project_id);
-                    let project_origin = route.domain.replace('.', "[.]");
-                    result.push_str(&format!(
-                        r#"http://{smtp_domain}:80 {{
- bind {ip}
- header X-Dockon-Router {marker}
- @app_origin header_regexp Origin ^https?://{project_origin}$
- header @app_origin Access-Control-Allow-Origin {{http.request.header.Origin}}
- header @app_origin +Vary Origin
- @preflight {{
-  method OPTIONS
-  header_regexp Origin ^https?://{project_origin}$
- }}
- header @preflight Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS"
- header @preflight Access-Control-Allow-Headers "Content-Type, Authorization"
- respond @preflight 204
-{upstream}}}
-"#,
-                        marker = self.marker
-                    ));
-                }
-                let alias = settings.webmail_alias(route, project);
-                if cfg!(windows) && !domain.ends_with(".localhost") {
-                    result.push_str(&format!(
-                        "http://{domain}:80 {{\n bind {}\n header X-Dockon-Router {}\n{upstream}}}\n",
-                        dockon_core::WINDOWS_WEBMAIL_IP, self.marker
-                    ));
-                }
-                let mut addresses = Vec::new();
-                if !cfg!(windows) || domain.ends_with(".localhost") {
-                    addresses.push(format!("http://{domain}:{}", settings.http_port));
-                }
-                if validate_domain(&alias).is_ok() && domains.insert(alias.clone()) {
-                    addresses.push(format!("http://{alias}:{}", settings.http_port));
-                }
-                if !addresses.is_empty() {
-                    let addresses = addresses.join(", ");
-                    result.push_str(&format!(
-                        "{addresses} {{\n bind {bind}\n header X-Dockon-Router {}\n{upstream}}}\n",
-                        self.marker
-                    ));
-                }
-            }
-        }
-        Ok(result)
+        render_config(&self.directory(), &self.marker, settings, projects)
     }
     pub async fn status(&self) -> Result<Status> {
         let mut state = self.inner.lock().await;
@@ -619,6 +456,174 @@ impl Router {
     }
 }
 
+fn render_config(
+    directory: &Path,
+    marker: &str,
+    settings: &RouterSettings,
+    projects: &[Project],
+) -> Result<String> {
+    let supported = |port, standard| port >= 1024 || (cfg!(windows) && port == standard);
+    if !supported(settings.http_port, 80)
+        || !supported(settings.https_port, 443)
+        || settings.http_port == settings.https_port
+    {
+        bail!("Choose distinct web ports. Windows supports HTTP 80 and HTTPS 443, or ports from 1024 through 65535.");
+    }
+    if settings.routes.is_empty() || settings.routes.len() > 100 {
+        bail!("Configure between 1 and 100 routes");
+    }
+    let mut domains: BTreeSet<String> = settings
+        .routes
+        .iter()
+        .map(|route| route.domain.clone())
+        .collect();
+    if domains.len() != settings.routes.len() {
+        bail!("Domains and projects must be unique in router settings");
+    }
+    let mut ids = BTreeSet::new();
+    let bind = if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+        "127.0.0.1 ::1"
+    } else {
+        "127.0.0.1"
+    };
+    let storage = dunce::simplified(&directory.join("storage"))
+        .to_string_lossy()
+        .replace('\\', "/");
+    if storage.contains(['"', '\n', '\r', '{', '}', '$']) {
+        bail!("Router storage path contains unsupported configuration characters");
+    }
+    let mut result = format!("{{\n admin off\n persist_config off\n auto_https disable_redirects\n skip_install_trust\n storage file_system {{\n  root \"{storage}\"\n }}\n}}\n");
+    for route in &settings.routes {
+        validate_domain(&route.domain)?;
+        if !ids.insert(&route.project_id) {
+            bail!("Domains and projects must be unique in router settings");
+        }
+        let project = projects
+            .iter()
+            .find(|p| p.manifest.id == route.project_id)
+            .context("Route refers to an unregistered project")?;
+        if !matches!(project.manifest.health, HealthCheck::Http { .. }) && !project.has_mailpit() {
+            bail!("Only HTTP projects can use web routing");
+        }
+        let (scheme, port) = if route.https {
+            ("https", settings.https_port)
+        } else {
+            ("http", settings.http_port)
+        };
+        let mut addresses = format!("{scheme}://{}:{port}", route.domain);
+        if let Some(alias) = settings.workspace_alias(route, project) {
+            addresses.push_str(&format!(", {scheme}://{alias}:{port}"));
+        }
+        let upstream = if matches!(project.manifest.health, HealthCheck::Http { .. })
+            && matches!(project.state, State::Running | State::Degraded)
+        {
+            let upstream = project.port.context("Running project has no bound port")?;
+            if [settings.http_port, settings.https_port].contains(&upstream) {
+                bail!("Router ports conflict with a project upstream");
+            }
+            if project
+                .manifest
+                .template
+                .as_deref()
+                .is_some_and(|template| {
+                    template.starts_with("vite-") || template.starts_with("django")
+                })
+            {
+                format!(" reverse_proxy 127.0.0.1:{upstream} {{\n  header_up Host 127.0.0.1:{upstream}\n }}\n")
+            } else {
+                format!(" reverse_proxy 127.0.0.1:{upstream}\n")
+            }
+        } else {
+            " respond \"Project is stopped in Dockon\" 503\n".into()
+        };
+        let tls = if route.https { " tls internal\n" } else { "" };
+        let dedicated = cfg!(windows) && !route.domain.ends_with(".localhost");
+        let standard = if route.https { 443 } else { 80 };
+        let project_bind = if dedicated && port == standard {
+            format!("{bind} {}", dockon_core::WINDOWS_WEBMAIL_IP)
+        } else {
+            bind.to_owned()
+        };
+        result.push_str(&format!(
+            "{addresses} {{\n bind {project_bind}\n header X-Dockon-Router {marker}\n{tls}{upstream}}}\n",
+        ));
+        if dedicated && port != standard {
+            result.push_str(&format!(
+                "{scheme}://{}:{standard} {{\n bind {}\n header X-Dockon-Router {marker}\n{tls}{upstream}}}\n",
+                route.domain,
+                dockon_core::WINDOWS_WEBMAIL_IP,
+            ));
+        }
+        if project.has_mailpit() {
+            let smtp_domain = format!("mail.{}", route.domain);
+            let domain = format!("webmail.{}", route.domain);
+            for name in [&smtp_domain, &domain] {
+                validate_domain(name)?;
+                if !domains.insert(name.clone()) {
+                    bail!("Mail address {name} conflicts with another route");
+                }
+            }
+            let upstream = if let Some(mail) = project
+                .services
+                .iter()
+                .find(|service| service.id == "mailpit" && service.state == State::Running)
+            {
+                if [settings.http_port, settings.https_port].contains(&mail.port) {
+                    bail!("Router ports conflict with the project mail server");
+                }
+                format!(
+                    " reverse_proxy 127.0.0.1:{} {{\n  header_up Host 127.0.0.1\n }}\n",
+                    mail.port
+                )
+            } else {
+                " respond \"Project mail is stopped in Dockon\" 503\n".into()
+            };
+            if cfg!(windows) && !smtp_domain.ends_with(".localhost") {
+                let ip = dockon_core::project_smtp_ip(&route.project_id);
+                let project_origin = route.domain.replace('.', "[.]");
+                result.push_str(&format!(
+                    r#"http://{smtp_domain}:80 {{
+ bind {ip}
+ header X-Dockon-Router {marker}
+ @app_origin header_regexp Origin ^https?://{project_origin}$
+ header @app_origin Access-Control-Allow-Origin {{http.request.header.Origin}}
+ header @app_origin +Vary Origin
+ @preflight {{
+  method OPTIONS
+  header_regexp Origin ^https?://{project_origin}$
+ }}
+ header @preflight Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS"
+ header @preflight Access-Control-Allow-Headers "Content-Type, Authorization"
+ respond @preflight 204
+{upstream}}}
+"#,
+                ));
+            }
+            let alias = settings.webmail_alias(route, project);
+            if cfg!(windows) && !domain.ends_with(".localhost") {
+                result.push_str(&format!(
+                    "http://{domain}:80 {{\n bind {}\n header X-Dockon-Router {marker}\n{upstream}}}\n",
+                    dockon_core::WINDOWS_WEBMAIL_IP,
+                ));
+            }
+            let mut addresses = Vec::new();
+            if !cfg!(windows) || domain.ends_with(".localhost") {
+                addresses.push(format!("http://{domain}:{}", settings.http_port));
+            }
+            if validate_domain(&alias).is_ok() && domains.insert(alias.clone()) {
+                addresses.push(format!("http://{alias}:{}", settings.http_port));
+            }
+            if !addresses.is_empty() {
+                let addresses = addresses.join(", ");
+                result.push_str(&format!(
+                    "{addresses} {{\n bind {bind}\n header X-Dockon-Router {marker}\n{upstream}}}\n",
+                ));
+            }
+        }
+    }
+    Ok(result)
+}
+
 fn hosts_entries(settings: &RouterSettings, projects: &[Project]) -> Vec<String> {
     let mut entries = Vec::new();
     for route in settings
@@ -699,5 +704,223 @@ mod tests {
         ] {
             assert!(validate_domain(domain).is_err());
         }
+    }
+
+    fn test_project(
+        id: &str,
+        state: State,
+        port: Option<u16>,
+        mailpit_port: Option<u16>,
+    ) -> Project {
+        let mut manifest_services = vec![];
+        let mut service_statuses = vec![];
+        if let Some(mail_port) = mailpit_port {
+            manifest_services.push(dockon_core::ServiceSpec {
+                id: "mailpit".into(),
+                depends_on: vec![],
+                executable: PathBuf::from("/usr/bin/mailpit"),
+                args: vec![],
+                runtime: None,
+                startup_timeout_seconds: 30,
+                port: 0,
+                provider: dockon_core::Provider::Native,
+                container: None,
+                health: HealthCheck::Tcp,
+                working_dir: PathBuf::from("."),
+            });
+            service_statuses.push(dockon_core::ServiceStatus {
+                id: "mailpit".into(),
+                state: if mail_port > 0 {
+                    State::Running
+                } else {
+                    State::Stopped
+                },
+                pid: Some(42),
+                port: mail_port,
+                container_id: None,
+                smtp_port: Some(1025),
+            });
+        }
+        Project {
+            manifest: Manifest {
+                schema_version: 1,
+                id: id.into(),
+                name: id.into(),
+                root: PathBuf::from(format!("/workspace/{id}")),
+                executable: PathBuf::from("/usr/bin/node"),
+                provider: dockon_core::Provider::Native,
+                container: None,
+                args: vec![],
+                runtime: None,
+                startup_timeout_seconds: 30,
+                port: 0,
+                health: HealthCheck::Http { path: "/".into() },
+                services: manifest_services,
+                tools: dockon_core::ProjectTools::default(),
+                tasks: vec![],
+                template: None,
+            },
+            state,
+            pid: Some(100),
+            port,
+            error: None,
+            container_id: None,
+            services: service_statuses,
+        }
+    }
+
+    fn test_settings(routes: Vec<dockon_core::ProjectRoute>) -> RouterSettings {
+        RouterSettings {
+            runtime_installation: "caddy-1".into(),
+            http_port: 8080,
+            https_port: 8443,
+            domain_suffix: dockon_core::default_domain_suffix(),
+            default_https: false,
+            routes,
+        }
+    }
+
+    #[test]
+    fn render_outputs_http_https_and_stopped_503_blocks() {
+        let dir = Path::new("/tmp/dockon-router-test");
+        let mut running = test_project("shop", State::Running, Some(3001), None);
+        running.manifest.template = Some("vite-react".into());
+        let http_settings = test_settings(vec![dockon_core::ProjectRoute {
+            project_id: "shop".into(),
+            domain: "shop.test".into(),
+            https: false,
+        }]);
+        let http_config = render_config(
+            dir,
+            "marker-1",
+            &http_settings,
+            std::slice::from_ref(&running),
+        )
+        .unwrap();
+        assert!(http_config.contains("http://shop.test:8080, http://shop.localhost:8080 {"));
+        assert!(http_config.contains("header X-Dockon-Router marker-1"));
+        assert!(http_config.contains("reverse_proxy 127.0.0.1:3001"));
+        assert!(http_config.contains("header_up Host 127.0.0.1:3001"));
+        assert!(!http_config.contains("tls internal"));
+
+        let https_settings = test_settings(vec![dockon_core::ProjectRoute {
+            project_id: "shop".into(),
+            domain: "shop.test".into(),
+            https: true,
+        }]);
+        let https_config = render_config(dir, "marker-2", &https_settings, &[running]).unwrap();
+        assert!(https_config.contains("https://shop.test:8443, https://shop.localhost:8443 {"));
+        assert!(https_config.contains("tls internal"));
+
+        let stopped = test_project("shop", State::Stopped, None, None);
+        let stopped_config = render_config(dir, "marker-3", &http_settings, &[stopped]).unwrap();
+        assert!(stopped_config.contains("respond \"Project is stopped in Dockon\" 503"));
+        assert!(!stopped_config.contains("reverse_proxy"));
+    }
+
+    #[test]
+    fn render_rejects_duplicate_domains_projects_and_invalid_ports() {
+        let dir = Path::new("/tmp/dockon-router-test");
+        let p1 = test_project("alpha", State::Running, Some(3001), None);
+        let p2 = test_project("beta", State::Running, Some(3002), None);
+
+        let dup_domain = test_settings(vec![
+            dockon_core::ProjectRoute {
+                project_id: "alpha".into(),
+                domain: "same.test".into(),
+                https: false,
+            },
+            dockon_core::ProjectRoute {
+                project_id: "beta".into(),
+                domain: "same.test".into(),
+                https: false,
+            },
+        ]);
+        assert!(render_config(dir, "m", &dup_domain, &[p1.clone(), p2.clone()]).is_err());
+
+        let dup_project = test_settings(vec![
+            dockon_core::ProjectRoute {
+                project_id: "alpha".into(),
+                domain: "a.test".into(),
+                https: false,
+            },
+            dockon_core::ProjectRoute {
+                project_id: "alpha".into(),
+                domain: "b.test".into(),
+                https: false,
+            },
+        ]);
+        assert!(render_config(dir, "m", &dup_project, std::slice::from_ref(&p1)).is_err());
+
+        let mut same_ports = test_settings(vec![dockon_core::ProjectRoute {
+            project_id: "alpha".into(),
+            domain: "alpha.test".into(),
+            https: false,
+        }]);
+        same_ports.https_port = same_ports.http_port;
+        assert!(render_config(dir, "m", &same_ports, std::slice::from_ref(&p1)).is_err());
+
+        let mut bad_port = test_settings(vec![dockon_core::ProjectRoute {
+            project_id: "alpha".into(),
+            domain: "alpha.test".into(),
+            https: false,
+        }]);
+        bad_port.http_port = 81;
+        assert!(render_config(dir, "m", &bad_port, std::slice::from_ref(&p1)).is_err());
+
+        let upstream_conflict = test_project("alpha", State::Running, Some(8080), None);
+        let normal = test_settings(vec![dockon_core::ProjectRoute {
+            project_id: "alpha".into(),
+            domain: "alpha.test".into(),
+            https: false,
+        }]);
+        assert!(render_config(dir, "m", &normal, &[upstream_conflict]).is_err());
+        assert!(render_config(Path::new("/tmp/$bad"), "m", &normal, &[p1]).is_err());
+    }
+
+    #[test]
+    fn render_configures_mailpit_alias_and_stopped_mail_fallback() {
+        let dir = Path::new("/tmp/dockon-router-test");
+        let with_mail = test_project("shop", State::Running, Some(3001), Some(8025));
+        let settings = test_settings(vec![dockon_core::ProjectRoute {
+            project_id: "shop".into(),
+            domain: "shop.test".into(),
+            https: false,
+        }]);
+        let config = render_config(
+            dir,
+            "marker-mail",
+            &settings,
+            std::slice::from_ref(&with_mail),
+        )
+        .unwrap();
+        assert!(config.contains("webmail.shop.localhost:8080"));
+        assert!(config.contains("reverse_proxy 127.0.0.1:8025"));
+        assert!(config.contains("header_up Host 127.0.0.1"));
+        if cfg!(windows) {
+            assert!(config.contains("http://mail.shop.test:80"));
+            assert!(config.contains("http://webmail.shop.test:80"));
+        } else {
+            assert!(config.contains("http://webmail.shop.test:8080"));
+        }
+
+        let stopped_mail = test_project("shop", State::Running, Some(3001), Some(0));
+        let stopped_cfg = render_config(dir, "marker-mail", &settings, &[stopped_mail]).unwrap();
+        assert!(stopped_cfg.contains("respond \"Project mail is stopped in Dockon\" 503"));
+
+        let other = test_project("other", State::Running, Some(3002), None);
+        let conflict = test_settings(vec![
+            dockon_core::ProjectRoute {
+                project_id: "shop".into(),
+                domain: "shop.test".into(),
+                https: false,
+            },
+            dockon_core::ProjectRoute {
+                project_id: "other".into(),
+                domain: "webmail.shop.test".into(),
+                https: false,
+            },
+        ]);
+        assert!(render_config(dir, "marker-mail", &conflict, &[with_mail, other]).is_err());
     }
 }

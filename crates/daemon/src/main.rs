@@ -15,6 +15,17 @@ use tokio::{
     sync::Notify,
 };
 
+struct TemplateSubmission {
+    id: String,
+    name: String,
+    root: std::path::PathBuf,
+    installation: String,
+    cgi: Option<String>,
+    template: String,
+    tools: dockon_core::ProjectTools,
+    services: Vec<dockon_core::ServiceSpec>,
+}
+
 struct DaemonState {
     projects: Arc<Orchestrator>,
     runtimes: Arc<dockon_runtime_manager::RuntimeManager>,
@@ -143,15 +154,18 @@ impl DaemonState {
 
     async fn submit_template(
         self: &Arc<Self>,
-        id: String,
-        name: String,
-        root: std::path::PathBuf,
-        installation: String,
-        cgi: Option<String>,
-        template: String,
-        tools: dockon_core::ProjectTools,
-        services: Vec<dockon_core::ServiceSpec>,
+        submission: TemplateSubmission,
     ) -> Result<dockon_core::Operation> {
+        let TemplateSubmission {
+            id,
+            name,
+            root,
+            installation,
+            cgi,
+            template,
+            tools,
+            services,
+        } = submission;
         let operation = uuid::Uuid::new_v4().to_string();
         self.store.begin(&operation, &id, "project.create").await?;
         let reply = self.store.operation(&operation).await?;
@@ -160,13 +174,15 @@ impl DaemonState {
             let result: Result<()> = async {
                 let mut manifest = dockon_runtime_manager::templates::create(
                     &state.runtimes,
-                    &id,
-                    &name,
-                    &root,
-                    &installation,
-                    cgi.as_deref(),
-                    &template,
-                    tools,
+                    dockon_runtime_manager::templates::CreateTemplateRequest {
+                        id: &id,
+                        name: &name,
+                        root: &root,
+                        installation_id: &installation,
+                        cgi: cgi.as_deref(),
+                        template: &template,
+                        tools,
+                    },
                 )
                 .await?;
                 manifest.services.extend(services);
@@ -265,7 +281,6 @@ async fn main() -> Result<()> {
         dir.clone(),
         store.clone(),
     )?);
-    #[cfg(windows)]
     if let Some(directory) = std::env::current_exe()?.parent() {
         if let Err(error) = runtimes.register_bundled_web(directory).await {
             tracing::warn!(%error, "Could not register bundled web runtimes");
@@ -449,7 +464,20 @@ async fn serve(
                     anyhow::bail!("A project with this folder name already exists");
                 }
                 if let Some(template) = template {
-                    return Ok(Response::success(state.submit_template(slug, name, root, runtime_installation, php_cgi_installation, template, tools, database.into_iter().chain(mail).collect()).await?));
+                    return Ok(Response::success(
+                        state
+                            .submit_template(TemplateSubmission {
+                                id: slug,
+                                name,
+                                root,
+                                installation: runtime_installation,
+                                cgi: php_cgi_installation,
+                                template,
+                                tools,
+                                services: database.into_iter().chain(mail).collect(),
+                            })
+                            .await?,
+                    ));
                 }
                 let mut manifest = dockon_runtime_manager::projects::create_with_php(&state.runtimes, &slug, &name, &root, &runtime_installation, php_cgi_installation.as_deref()).await?;
                 manifest.tools = tools;
@@ -488,7 +516,20 @@ async fn serve(
                 let database = database.as_deref().map(Orchestrator::database_service).transpose()?;
                 if state.projects.list().await?.iter().any(|p|p.manifest.id==id){anyhow::bail!("Project id is already registered");}
                 if let Some(template) = template {
-                    return Ok(Response::success(state.submit_template(id, name, root, runtime_installation, php_cgi_installation, template, tools, database.into_iter().chain(mail).collect()).await?));
+                    return Ok(Response::success(
+                        state
+                            .submit_template(TemplateSubmission {
+                                id,
+                                name,
+                                root,
+                                installation: runtime_installation,
+                                cgi: php_cgi_installation,
+                                template,
+                                tools,
+                                services: database.into_iter().chain(mail).collect(),
+                            })
+                            .await?,
+                    ));
                 }
                 let mut manifest = dockon_runtime_manager::projects::create_with_php(&state.runtimes, &id, &name, &root, &runtime_installation, php_cgi_installation.as_deref()).await?;
                 manifest.tools = tools;

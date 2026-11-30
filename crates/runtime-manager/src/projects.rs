@@ -392,7 +392,8 @@ pub async fn create_with_php(
     }
     let installation = manager.selected(installation_id).await?;
     if php_cgi.is_some()
-        && !(installation.runtime == "nginx" || (installation.runtime == "apache" && cfg!(windows)))
+        && !(installation.runtime == "nginx"
+            || (installation.runtime == "apache" && crate::supports_apache(&installation)))
     {
         bail!("Choose Apache or Nginx for PHP FastCGI");
     }
@@ -415,7 +416,9 @@ pub async fn create_with_php(
                 "nginx:php"
             }
         }
-        "nginx" | "apache" if installation.runtime == "nginx" || cfg!(windows) => {
+        "nginx" | "apache"
+            if installation.runtime == "nginx" || crate::supports_apache(&installation) =>
+        {
             let server = if installation.runtime == "nginx" {
                 "Nginx"
             } else {
@@ -509,4 +512,205 @@ pub async fn create_with_php(
         .open(root.join("dockon.json"))?;
     file.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
     Ok(manifest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("dockon-projects-{label}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn detect_identifies_node_vite_and_nvmrc() {
+        let dir = TempDir::new("node-vite");
+        std::fs::write(dir.0.join("server.mjs"), "console.log('hi');").unwrap();
+        std::fs::write(
+            dir.0.join("package.json"),
+            r#"{"engines":{"node":">=20"},"devDependencies":{"vite":"^6.0.0"}}"#,
+        )
+        .unwrap();
+
+        let first = detect(&dir.0).unwrap();
+        let ids: Vec<_> = first.profiles.iter().map(|p| p.id.as_str()).collect();
+        assert!(ids.contains(&"node:server.mjs"));
+        assert!(ids.contains(&"node:vite"));
+        assert_eq!(first.versions.get("node").map(String::as_str), Some(">=20"));
+        assert!(first.dependency_files.iter().any(|f| f == "package.json"));
+
+        std::fs::write(dir.0.join(".nvmrc"), "v22.11.0\n").unwrap();
+        let second = detect(&dir.0).unwrap();
+        assert_eq!(
+            second.versions.get("node").map(String::as_str),
+            Some("v22.11.0")
+        );
+    }
+
+    #[test]
+    fn detect_identifies_php_laravel_and_composer_version() {
+        let dir = TempDir::new("php-laravel");
+        std::fs::write(dir.0.join("artisan"), "#!/usr/bin/env php\n").unwrap();
+        std::fs::create_dir_all(dir.0.join("public")).unwrap();
+        std::fs::write(dir.0.join("public/index.php"), "<?php echo 'ok';").unwrap();
+        std::fs::write(dir.0.join("composer.json"), r#"{"require":{"php":"^8.3"}}"#).unwrap();
+
+        let detected = detect(&dir.0).unwrap();
+        let ids: Vec<_> = detected.profiles.iter().map(|p| p.id.as_str()).collect();
+        assert!(ids.contains(&"php:laravel"));
+        assert!(ids.contains(&"php:public"));
+        assert_eq!(
+            detected.versions.get("php").map(String::as_str),
+            Some("^8.3")
+        );
+        assert!(detected
+            .dependency_files
+            .iter()
+            .any(|f| f == "composer.json"));
+    }
+
+    #[test]
+    fn detect_identifies_python_django_flask_and_static_html() {
+        let django_dir = TempDir::new("py-django");
+        std::fs::write(
+            django_dir.0.join("manage.py"),
+            "from django.core.management import execute_from_command_line\n",
+        )
+        .unwrap();
+        std::fs::write(
+            django_dir.0.join("pyproject.toml"),
+            "[project]\nrequires-python = \">=3.11\"\n",
+        )
+        .unwrap();
+        std::fs::write(django_dir.0.join("requirements.txt"), "Django==5.1\n").unwrap();
+
+        let django = detect(&django_dir.0).unwrap();
+        assert!(django.profiles.iter().any(|p| p.id == "python:django"));
+        assert_eq!(
+            django.versions.get("python").map(String::as_str),
+            Some(">=3.11")
+        );
+        assert!(django
+            .dependency_files
+            .iter()
+            .any(|f| f == "requirements.txt"));
+
+        let flask_dir = TempDir::new("py-flask");
+        std::fs::write(flask_dir.0.join("app.py"), "from flask import Flask\n").unwrap();
+        let flask = detect(&flask_dir.0).unwrap();
+        assert!(flask.profiles.iter().any(|p| p.id == "python:flask"));
+
+        let static_dir = TempDir::new("static-html");
+        std::fs::write(static_dir.0.join("index.html"), "<h1>Root</h1>").unwrap();
+        std::fs::create_dir_all(static_dir.0.join("public")).unwrap();
+        std::fs::write(static_dir.0.join("public/index.html"), "<h1>Public</h1>").unwrap();
+        let static_site = detect(&static_dir.0).unwrap();
+        let ids: Vec<_> = static_site.profiles.iter().map(|p| p.id.as_str()).collect();
+        assert!(ids.contains(&"python:static"));
+        assert!(ids.contains(&"nginx:static"));
+    }
+
+    #[test]
+    fn detect_loads_valid_dockon_preset_and_ignores_invalid_one() {
+        let dir = TempDir::new("preset");
+        std::fs::write(
+            dir.0.join("dockon.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "name": "Team Laravel",
+                "runtime": {"runtime": "php", "version": "8.4.5"},
+                "php_cgi": null,
+                "composer": null,
+                "java": null,
+                "android_tools": null,
+                "database": "postgres",
+                "mail": true,
+                "https": false,
+                "tasks": ["dependencies"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let detected = detect(&dir.0).unwrap();
+        let preset = detected.preset.expect("valid dockon.json preset");
+        assert_eq!(preset.name, "Team Laravel");
+        assert_eq!(preset.database.as_deref(), Some("postgres"));
+        assert!(preset.mail);
+
+        std::fs::write(
+            dir.0.join("dockon.json"),
+            r#"{"schema_version": 99, "name": "Invalid", "database": "sqlite", "mail": false, "https": false}"#,
+        )
+        .unwrap();
+        assert!(detect(&dir.0).unwrap().preset.is_none());
+    }
+
+    #[test]
+    fn detect_and_child_reject_relative_non_dir_and_path_escapes() {
+        assert!(detect(Path::new("relative/path")).is_err());
+
+        let base = TempDir::new("escape");
+        let project = base.0.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let outside = base.0.join("outside.js");
+        std::fs::write(&outside, "console.log('outside');").unwrap();
+
+        assert!(detect(&outside).is_err());
+
+        let canonical_project = dunce::canonicalize(&project).unwrap();
+        assert!(child(&canonical_project, "../outside.js").is_err());
+
+        let installation = RuntimeInstallation {
+            id: "node-22".into(),
+            runtime: "node".into(),
+            version: "22.11.0".into(),
+            platform: "test".into(),
+            root: base.0.clone(),
+            executable: std::env::current_exe().unwrap(),
+            source: "managed".into(),
+            archive_hash: None,
+            executable_hash: "0".repeat(64),
+            signature_verified: true,
+        };
+        assert!(manifest(
+            "app",
+            "App",
+            &canonical_project,
+            &installation,
+            "node:../outside.js"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn validate_identity_accepts_valid_and_rejects_invalid_values() {
+        validate_identity("my-app_01", "My App").unwrap();
+        validate_identity(&"a".repeat(64), &"n".repeat(200)).unwrap();
+
+        for bad_id in ["", &"a".repeat(65), "../escape", "bad id", "bad.id", "a/b"] {
+            assert!(
+                validate_identity(bad_id, "Valid Name").is_err(),
+                "expected rejection for id {bad_id:?}"
+            );
+        }
+        for bad_name in ["", "   ", &"n".repeat(201)] {
+            assert!(
+                validate_identity("valid-id", bad_name).is_err(),
+                "expected rejection for name {bad_name:?}"
+            );
+        }
+    }
 }

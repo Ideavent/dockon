@@ -67,6 +67,16 @@ impl RuntimeManager {
     }
     pub async fn catalog(&self, runtime: &str) -> Result<catalog::Catalog> {
         runtime_id(runtime)?;
+        let bundled: Vec<_> = self
+            .installed()
+            .await?
+            .into_iter()
+            .filter(|record| {
+                record.runtime == runtime
+                    && record.source == "dockon_bundle"
+                    && record.executable.is_file()
+            })
+            .collect();
         let cache = self
             .root
             .join("catalogs")
@@ -77,7 +87,7 @@ impl RuntimeManager {
         )
         .await
         .unwrap_or_else(|_| Err(anyhow::anyhow!("Publisher catalog request timed out")));
-        match fetched {
+        let mut value = match fetched {
             Ok((versions, note)) => {
                 let value = catalog::Catalog {
                     runtime: runtime.into(),
@@ -89,20 +99,43 @@ impl RuntimeManager {
                 };
                 std::fs::create_dir_all(cache.parent().context("Missing cache directory")?)?;
                 std::fs::write(&cache, serde_json::to_vec(&value)?)?;
-                Ok(value)
+                value
             }
             Err(error) => {
-                if let Ok(bytes) = std::fs::read(cache) {
-                    if let Ok(mut catalog) = serde_json::from_slice::<catalog::Catalog>(&bytes) {
-                        catalog.cached = true;
-                        catalog.note =
-                            Some(format!("Publisher unavailable; cached catalog: {error}"));
-                        return Ok(catalog);
+                if let Some(mut catalog) = std::fs::read(cache)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<catalog::Catalog>(&bytes).ok())
+                {
+                    catalog.cached = true;
+                    catalog.note = Some(format!("Publisher unavailable; cached catalog: {error}"));
+                    catalog
+                } else if bundled.is_empty() {
+                    return Err(error);
+                } else {
+                    catalog::Catalog {
+                        runtime: runtime.into(),
+                        platform: catalog::platform(),
+                        versions: Vec::new(),
+                        note: Some(format!("Publisher catalog unavailable: {error}")),
+                        cached: false,
+                        fetched_at: chrono::Utc::now().to_rfc3339(),
                     }
                 }
-                Err(error)
             }
+        };
+        for record in bundled.into_iter().rev() {
+            value
+                .versions
+                .retain(|row| !bundle_matches_version(&record, &row.version));
+            value.versions.insert(
+                0,
+                catalog::Version {
+                    version: record.version,
+                    support: "bundled".into(),
+                },
+            );
         }
+        Ok(value)
     }
 
     pub async fn updates(&self, runtime: &str) -> Result<serde_json::Value> {
@@ -116,6 +149,7 @@ impl RuntimeManager {
         let candidates: Vec<_> = catalog
             .versions
             .iter()
+            .filter(|entry| entry.support != "bundled")
             .map(|entry| entry.version.as_str())
             .collect();
         let mut updates = Vec::new();
@@ -185,22 +219,57 @@ impl RuntimeManager {
     pub async fn register_bundled_web(&self, directory: &Path) -> Result<()> {
         let _guard = self.install_lock.lock().await;
         let installed = self.installed().await?;
-        for (runtime, relative) in [
-            ("apache", "bin/apache/bin/httpd.exe"),
-            ("php", "bin/php/php.exe"),
-            ("php-cgi", "bin/php/php-cgi.exe"),
-            ("caddy", "bin/caddy/caddy.exe"),
-        ] {
+        let paths: &[(&str, &str)] = if cfg!(windows) {
+            &[
+                ("apache", "bin/apache/bin/httpd.exe"),
+                ("nginx", "bin/nginx/nginx.exe"),
+                ("node", "bin/node/node.exe"),
+                ("php", "bin/php/php.exe"),
+                ("php-cgi", "bin/php/php-cgi.exe"),
+                ("caddy", "bin/caddy/caddy.exe"),
+            ]
+        } else if cfg!(target_os = "macos")
+            && directory.file_name().is_some_and(|name| name == "MacOS")
+            && directory.parent().is_some_and(|contents| {
+                contents.file_name().is_some_and(|name| name == "Contents")
+                    && contents
+                        .parent()
+                        .and_then(Path::extension)
+                        .is_some_and(|ext| ext == "app")
+            })
+        {
+            &[
+                ("apache", "httpd"),
+                ("nginx", "nginx"),
+                ("node", "node"),
+                ("php", "php"),
+                ("php-cgi", "php-cgi"),
+                ("caddy", "caddy"),
+            ]
+        } else {
+            &[]
+        };
+        let mut errors = Vec::new();
+        for &(runtime, relative) in paths {
             let executable = directory.join(relative);
-            if executable.is_file()
-                && !installed.iter().any(|record| {
-                    record.runtime == runtime
-                        && record.source == "dockon_bundle"
-                        && record.executable == executable
-                })
-            {
-                self.register_executable(runtime, &executable, true).await?;
+            if !executable.is_file() {
+                continue;
             }
+            if let Some(record) = installed.iter().find(|record| {
+                record.runtime == runtime
+                    && record.source == "dockon_bundle"
+                    && record.executable == executable
+            }) {
+                if self.verify(record).await.is_ok() {
+                    continue;
+                }
+            }
+            if let Err(error) = self.register_executable(runtime, &executable, true).await {
+                errors.push(format!("{runtime}: {error:#}"));
+            }
+        }
+        if !errors.is_empty() {
+            bail!("{}", errors.join("; "));
         }
         Ok(())
     }
@@ -225,14 +294,26 @@ impl RuntimeManager {
             .join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(&check)?;
         let version = inspect_version(runtime, &executable, &check).await?;
-        let root = runtime_root(runtime, &executable)?;
+        let root = if bundled && cfg!(target_os = "macos") && runtime == "node" {
+            executable
+                .parent()
+                .and_then(Path::parent)
+                .context("Missing macOS application bundle")?
+                .join("Resources/runtimes/node")
+        } else {
+            runtime_root(runtime, &executable)?
+        };
         let hash = hash_file(&executable, "sha256")?;
         let record = RuntimeInstallation {
-            id: format!(
-                "{}:{runtime}:{:x}",
-                if bundled { "bundle" } else { "system" },
-                Sha256::digest(executable.to_string_lossy().as_bytes())
-            ),
+            id: if bundled && cfg!(target_os = "macos") {
+                format!("bundle:{runtime}:{}", catalog::platform())
+            } else {
+                format!(
+                    "{}:{runtime}:{:x}",
+                    if bundled { "bundle" } else { "system" },
+                    Sha256::digest(executable.to_string_lossy().as_bytes())
+                )
+            },
             runtime: runtime.into(),
             version,
             platform: catalog::platform(),
@@ -261,7 +342,17 @@ impl RuntimeManager {
         version_id(version)?;
         let _guard = self.install_lock.lock().await;
         let id = format!("managed:{runtime}:{version}:{}", catalog::platform());
-        if let Some(existing) = self.installed().await?.into_iter().find(|v| v.id == id) {
+        let installed = self.installed().await?;
+        if let Some(existing) = installed.iter().find(|v| {
+            v.runtime == runtime
+                && v.source == "dockon_bundle"
+                && bundle_matches_version(v, version)
+        }) {
+            if self.verify(existing).await.is_ok() {
+                return Ok(existing.clone());
+            }
+        }
+        if let Some(existing) = installed.into_iter().find(|v| v.id == id) {
             self.verify(&existing).await?;
             return Ok(existing);
         }
@@ -446,6 +537,20 @@ impl RuntimeManager {
         self.verify(&record).await?;
         Ok(record)
     }
+}
+
+fn bundle_matches_version(record: &RuntimeInstallation, version: &str) -> bool {
+    record.version == version
+        || (cfg!(windows)
+            && record.runtime == "apache"
+            && version == catalog::APACHE_VERSION
+            && version
+                .split_once('-')
+                .is_some_and(|(release, _)| release == record.version))
+}
+
+fn supports_apache(record: &RuntimeInstallation) -> bool {
+    cfg!(windows) || (cfg!(target_os = "macos") && record.source == "dockon_bundle")
 }
 
 fn runtime_root(runtime: &str, executable: &Path) -> Result<PathBuf> {

@@ -28,7 +28,7 @@ if [[ ${DOCKON_REQUIRE_NOTARIZATION:-0} == 1 ]]; then
 fi
 bin="${app[0]}/Contents/MacOS"
 desktop=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "${app[0]}/Contents/Info.plist")
-for binary in "$desktop" dockon-daemon dockon-runner dockon-hosts-helper dockonctl; do
+for binary in "$desktop" dockon-daemon dockon-runner dockon-hosts-helper dockonctl php php-cgi httpd nginx node caddy; do
   test -x "$bin/$binary"
   lipo "$bin/$binary" -verify_arch "$(uname -m)"
 done
@@ -46,31 +46,4 @@ if ! "$ctl" health; then
   exit 1
 fi
 
-cat >"$test_dir/site.cjs" <<'JS'
-require("node:http").createServer((_request, response) => {
-  response.end("Dockon macOS");
-}).listen(Number(process.env.PORT), "127.0.0.1");
-JS
-node -e 'console.log(JSON.stringify({
-  schema_version: 1,
-  id: "mac-smoke",
-  name: "Mac smoke",
-  root: process.argv[1],
-  executable: process.execPath,
-  args: ["site.cjs"],
-  port: 0,
-}))' "$test_dir" >"$test_dir/site.json"
-"$ctl" register "$test_dir/site.json"
-operation=$("$ctl" start mac-smoke | jq -er '.data.id')
-for ((attempt=0; attempt<60; attempt++)); do
-  status=$("$ctl" operation "$operation" | jq -er '.data.status')
-  if [[ "$status" != running ]]; then break; fi
-  sleep 1
-done
-if [[ "$status" != completed ]]; then
-  "$ctl" operation "$operation"
-  exit 1
-fi
-port=$("$ctl" list | jq -er '.data[] | select(.manifest.id == "mac-smoke") | .port')
-test "$(curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:$port/")" = "Dockon macOS"
-echo "PASS mounted DMG, native desktop startup, bundled daemon and project HTTP"
+node "$(dirname "$0")/bundled-runtime-smoke.mjs" "$test_dir"

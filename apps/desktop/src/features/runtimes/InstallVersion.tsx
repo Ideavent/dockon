@@ -56,8 +56,12 @@ export function InstallVersion({
     enabled: open,
   });
   const versions =
-    catalog.data?.versions.filter((row) => row.support !== "eol") ?? [];
-  const version = choice || versions[0]?.version;
+    catalog.data?.versions.filter(
+      (row) => !["eol", "bundled"].includes(row.support),
+    ) ?? [];
+  const version = versions.some((row) => row.version === choice)
+    ? choice
+    : versions[0]?.version;
   const install = useMutation({
     mutationFn: async () => {
       const operation = await request<Operation>("runtime_install", {
@@ -88,11 +92,17 @@ export function InstallVersion({
             <select
               value={version ?? ""}
               onChange={(event) => setChoice(event.target.value)}
-              disabled={install.isPending}
+              disabled={!versions.length || install.isPending}
             >
               {!versions.length && (
                 <option value="">
-                  {catalog.isPending ? (tr ? "Yükleniyor…" : "Loading…") : "—"}
+                  {catalog.isPending
+                    ? tr
+                      ? "Yükleniyor…"
+                      : "Loading…"
+                    : tr
+                      ? "İndirilebilir ek sürüm yok"
+                      : "No additional versions to download"}
                 </option>
               )}
               {versions.map((row) => (

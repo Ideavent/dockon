@@ -1,0 +1,357 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to verify and publish (e.g. v0.1.13)"
+        required: true
+        type: string
+      draft:
+        description: "Publish as a draft release (recommended for manual dry runs)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-tag:
+    name: Verify tag and manifest versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      draft: ${{ steps.check.outputs.draft }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tag matches workspace and desktop manifests
+        id: check
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          node - <<'NODE'
+          const fs = require("node:fs");
+
+          const eventName = process.env.EVENT_NAME;
+          const tag = eventName === "workflow_dispatch"
+            ? (process.env.INPUT_TAG || "").trim()
+            : (process.env.GITHUB_REF_NAME || "").trim();
+
+          const match = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)$/.exec(tag);
+          if (!match) {
+            console.error(`Invalid release tag "${tag}". Expected SemVer format like v0.1.13.`);
+            process.exit(1);
+          }
+          const expected = match[1];
+
+          function readCargoWorkspaceVersion(filePath) {
+            const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/);
+            let inWorkspacePackage = false;
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (/^\[.+\]$/.test(trimmed)) {
+                inWorkspacePackage = trimmed === "[workspace.package]";
+                continue;
+              }
+              if (inWorkspacePackage) {
+                const ver = /^version\s*=\s*"([^"]+)"/.exec(trimmed);
+                if (ver) return ver[1];
+              }
+            }
+            throw new Error(`Could not find [workspace.package] version in ${filePath}`);
+          }
+
+          function readJsonVersion(filePath) {
+            const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+            if (typeof parsed.version !== "string" || !parsed.version.trim()) {
+              throw new Error(`Missing "version" field in ${filePath}`);
+            }
+            return parsed.version.trim();
+          }
+
+          const checks = [
+            ["Cargo.toml ([workspace.package])", readCargoWorkspaceVersion("Cargo.toml")],
+            ["package.json", readJsonVersion("package.json")],
+            ["apps/desktop/package.json", readJsonVersion("apps/desktop/package.json")],
+            ["apps/desktop/src-tauri/tauri.conf.json", readJsonVersion("apps/desktop/src-tauri/tauri.conf.json")],
+          ];
+
+          let mismatch = false;
+          for (const [label, actual] of checks) {
+            const ok = actual === expected;
+            console.log(`${ok ? "OK" : "MISMATCH"}  ${label}: ${actual} (expected ${expected})`);
+            if (!ok) mismatch = true;
+          }
+          if (mismatch) {
+            console.error(`Tag ${tag} does not match all workspace version files.`);
+            process.exit(1);
+          }
+
+          const draft = eventName === "workflow_dispatch"
+            ? (process.env.INPUT_DRAFT === "true" ? "true" : "false")
+            : "false";
+          const prerelease = expected.includes("-") ? "true" : "false";
+
+          const out = process.env.GITHUB_OUTPUT;
+          fs.appendFileSync(out, `tag=${tag}\nversion=${expected}\ndraft=${draft}\nprerelease=${prerelease}\n`);
+          NODE
+
+  build-windows:
+    name: Build Windows x64 installer
+    needs: verify-tag
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ runner.os }}-${{ runner.arch }}-rust-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: release-${{ runner.os }}-${{ runner.arch }}-rust-
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build and verify Windows NSIS installer
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.verify-tag.outputs.version }}
+        run: |
+          $package = ./scripts/Build-WindowsInstaller.ps1 | Select-Object -Last 1
+          $expectedName = "dockon_${env:RELEASE_VERSION}_x64-setup.exe"
+          if ($package.Name -ne $expectedName) {
+            throw "Unexpected Windows installer filename '$($package.Name)' (expected '$expectedName')."
+          }
+          if (!(Test-Path -LiteralPath "$($package.FullName).sha256" -PathType Leaf)) {
+            throw "Missing SHA-256 checksum file for $($package.Name)."
+          }
+          Get-Content -LiteralPath "$($package.FullName).sha256"
+          ./scripts/Test-WindowsInstaller.ps1 -Package $package.FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: |
+            target/x86_64-pc-windows-msvc/release/bundle/nsis/dockon_*_x64-setup.exe
+            target/x86_64-pc-windows-msvc/release/bundle/nsis/dockon_*_x64-setup.exe.sha256
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS ${{ matrix.arch }} installer
+    needs: verify-tag
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - runner: macos-26-intel
+            arch: x64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ runner.os }}-${{ matrix.arch }}-rust-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: release-${{ runner.os }}-${{ matrix.arch }}-rust-
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Detect Apple signing configuration
+        id: signing
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ -n "$APPLE_CERTIFICATE" && -n "$APPLE_CERTIFICATE_PASSWORD" && -n "$APPLE_SIGNING_IDENTITY" && -n "$APPLE_ID" && -n "$APPLE_PASSWORD" && -n "$APPLE_TEAM_ID" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Apple Developer ID signing and notarization enabled."
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Apple Developer ID secrets are not fully configured; building an ad-hoc signed DMG without notarization."
+          fi
+      - name: Build unsigned macOS installer
+        if: steps.signing.outputs.enabled != 'true'
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        shell: bash
+        timeout-minutes: 25
+        run: bash scripts/build-macos-installer.sh
+      - name: Build and notarize macOS installer
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        shell: bash
+        timeout-minutes: 30
+        run: bash scripts/build-macos-installer.sh
+      - name: Verify mounted macOS installer and generate checksum
+        env:
+          DOCKON_REQUIRE_NOTARIZATION: ${{ steps.signing.outputs.enabled == 'true' && '1' || '0' }}
+          RELEASE_VERSION: ${{ needs.verify-tag.outputs.version }}
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          shopt -s nullglob
+          dmgs=(target/${{ matrix.target }}/release/bundle/dmg/*.dmg)
+          if [[ "${#dmgs[@]}" -ne 1 ]]; then
+            echo "Expected exactly one DMG artifact, found ${#dmgs[@]}." >&2
+            exit 1
+          fi
+          dmg="${dmgs[0]}"
+          dmg_name="$(basename "$dmg")"
+          if [[ "$dmg_name" != dockon_"${RELEASE_VERSION}"_*.dmg ]]; then
+            echo "Unexpected macOS DMG filename '$dmg_name' (expected prefix dockon_${RELEASE_VERSION}_)." >&2
+            exit 1
+          fi
+          bash scripts/test-macos-installer.sh "$dmg"
+          (cd "$(dirname "$dmg")" && shasum -a 256 "$dmg_name" > "${dmg_name}.sha256")
+          cat "${dmg}.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: |
+            target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            target/${{ matrix.target }}/release/bundle/dmg/*.dmg.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [verify-tag, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+      - name: Verify artifact checksums and generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-assets
+          shopt -s nullglob
+          for sumfile in *.sha256; do
+            sed -i 's/\r$//' "$sumfile"
+            sha256sum -c "$sumfile"
+          done
+          LC_ALL=C sha256sum *.exe *.dmg > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.verify-tag.outputs.version }}
+        run: |
+          node - <<'NODE'
+          const fs = require("node:fs");
+
+          const version = process.env.RELEASE_VERSION;
+          const out = process.env.GITHUB_OUTPUT;
+          if (!fs.existsSync("CHANGELOG.md")) {
+            fs.appendFileSync(out, "has_notes=false\nbody_path=\n");
+            process.exit(0);
+          }
+
+          const lines = fs.readFileSync("CHANGELOG.md", "utf8").split(/\r?\n/);
+          const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const headingRe = new RegExp(`^##\\s+\\[?${escaped}\\]?(?:\\s+-\\s+.*)?$`);
+
+          let start = -1;
+          for (let i = 0; i < lines.length; i++) {
+            if (headingRe.test(lines[i].trim())) {
+              start = i + 1;
+              break;
+            }
+          }
+
+          if (start === -1) {
+            console.log(`No CHANGELOG.md section found for ${version}; falling back to auto-generated release notes.`);
+            fs.appendFileSync(out, "has_notes=false\nbody_path=\n");
+            process.exit(0);
+          }
+
+          const bodyLines = [];
+          for (let i = start; i < lines.length; i++) {
+            const line = lines[i];
+            if (/^##\s+/.test(line) || /^\[[^\]]+\]:\s+https?:\/\//.test(line.trim())) {
+              break;
+            }
+            bodyLines.push(line);
+          }
+
+          const body = bodyLines.join("\n").trim();
+          if (!body) {
+            console.log(`CHANGELOG.md section for ${version} is empty; falling back to auto-generated release notes.`);
+            fs.appendFileSync(out, "has_notes=false\nbody_path=\n");
+            process.exit(0);
+          }
+
+          fs.writeFileSync("release-notes.md", `${body}\n`, "utf8");
+          fs.appendFileSync(out, "has_notes=true\nbody_path=release-notes.md\n");
+          console.log(`Extracted ${body.length} bytes of release notes for ${version} from CHANGELOG.md.`);
+          NODE
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify-tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Dockon ${{ needs.verify-tag.outputs.tag }}
+          draft: ${{ needs.verify-tag.outputs.draft == 'true' }}
+          prerelease: ${{ needs.verify-tag.outputs.prerelease == 'true' }}
+          body_path: ${{ steps.notes.outputs.body_path }}
+          generate_release_notes: ${{ steps.notes.outputs.has_notes != 'true' }}
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/*.exe
+            release-assets/*.dmg
+            release-assets/*.sha256
+            release-assets/SHA256SUMS.txt

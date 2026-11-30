@@ -11,6 +11,8 @@ $stage = Join-Path $repo '.local/windows-installer'
 $target = 'x86_64-pc-windows-msvc'
 $templateUri = 'https://raw.githubusercontent.com/tauri-apps/tauri/tauri-cli-v2.12.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi'
 $templateHash = 'D00089D3B1A2C4A30D7B6E098079100CB8F25E980F84D4515ACA4597B95E967D'
+$redistHash = '9C02C9ED120F671B900E6B9471D890E3B2414117A7E53F4AE2E855466FA2B7C9'
+$redistUri = "https://download.visualstudio.microsoft.com/download/pr/78d061c5-9ef3-42ab-98ed-3309d1095dc4/$redistHash/VC_redist.x64.exe"
 
 Push-Location $repo
 try {
@@ -19,6 +21,14 @@ try {
     Invoke-WebRequest -Uri $templateUri -OutFile $upstream
     if ((Get-FileHash -LiteralPath $upstream).Hash -ne $templateHash) {
         throw 'The upstream Tauri NSIS template hash does not match.'
+    }
+    $downloads = New-Item -ItemType Directory -Force -Path (Join-Path $repo '.local/stack-downloads')
+    $redist = Join-Path $downloads.FullName 'vc_redist.x64.exe'
+    if (!(Test-Path -LiteralPath $redist) -or (Get-FileHash -LiteralPath $redist).Hash -ne $redistHash) {
+        Invoke-WebRequest -Uri $redistUri -OutFile $redist
+    }
+    if ((Get-FileHash -LiteralPath $redist).Hash -ne $redistHash) {
+        throw 'The Microsoft Visual C++ Redistributable hash does not match.'
     }
 
     $template = Get-Content -LiteralPath $upstream -Raw
@@ -65,7 +75,25 @@ try {
     ${EndIf}
   ${EndIf}
 '@
-    $template = $template.Replace('  ; Copy main executable' + "`n" + '  File', $workspace + "`n" + '  ; Copy main executable' + "`n" + '  File')
+    $installRedist = @'
+  DetailPrint "Installing Visual C++ runtime"
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\vc_redist.x64.exe" "@VC_REDIST@"
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\vc_redist.x64.exe" /install /quiet /norestart' $R0
+  ${If} ${Errors}
+    Abort "Could not run the Visual C++ runtime installer."
+  ${EndIf}
+  ${If} $R0 = 3010
+    SetRebootFlag true
+  ${ElseIf} $R0 != 0
+  ${AndIf} $R0 != 1638
+  ${AndIf} $R0 != -2147023258
+    Abort "Visual C++ runtime installation failed ($R0)."
+  ${EndIf}
+'@
+    $installRedist = $installRedist.Replace('@VC_REDIST@', $redist.Replace('$', '$$'))
+    $template = $template.Replace('  ; Copy main executable' + "`n" + '  File', $workspace + "`n" + $installRedist + "`n" + '  ; Copy main executable' + "`n" + '  File')
     Set-Content -LiteralPath (Join-Path $stage 'installer.nsi') -Value $template -Encoding utf8
     & "$PSScriptRoot/Stage-WindowsStack.ps1" -Stage $stage
 

@@ -11,6 +11,12 @@ $packages = @(
     @{ Name = 'apache'; File = 'apache.zip'; Prefix = 'Apache24'; Binary = 'bin/httpd.exe'; Algorithm = 'SHA512'
        Url = 'https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.71-261112-Win64-VS18.zip'
        Hash = 'CA0EB9067369D4E4A596A5ED7E31D53BEE70F2524B1A671AA70CC0E8E07C838726B4CD6B22249FF3180171B7B8DD011DCF44DFA38CE5005373878635EF8894F9' },
+    @{ Name = 'nginx'; File = 'nginx-1.31.8.zip'; Prefix = 'nginx-1.31.8'; Binary = 'nginx.exe'; Algorithm = 'SHA512'
+       Url = 'https://nginx.org/download/nginx-1.31.8.zip'
+       Hash = '12FF367208206B270E6E0FFDC979B6625502B3537613A1F8F6B2AA61FF0CBBC81682CB16DE9C2329FD4D1062A60AEC6CEEACEE5C3BFBDD79D14C94EEBD017DBD' },
+    @{ Name = 'node'; File = 'node-v24.22.3-win-x64.zip'; Prefix = 'node-v24.22.3-win-x64'; Binary = 'node.exe'; Algorithm = 'SHA256'
+       Url = 'https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip'
+       Hash = 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f' },
     @{ Name = 'php'; File = 'php.zip'; Prefix = ''; Binary = 'php-cgi.exe'; Algorithm = 'SHA256'
        Url = 'https://windows.php.net/downloads/releases/php-8.5.12-1-nts-Win32-vs17-x64.zip'
        Hash = '2a36a2edcb7a5b9252f638fd5e4cf84d7f6e066092654220dc0b63e5cf4e9723' },

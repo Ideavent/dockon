@@ -247,6 +247,16 @@ try {
     page.getByRole("combobox", { name: "Sürüm", exact: true }),
   ).toHaveValue(/1[.]6[.]/);
   await page.getByRole("button", { name: "Node.js", exact: true }).click();
+  const bundledNode = (await harness.call("runtime_installed")).find(
+    (entry) => entry.runtime === "node" && entry.source === "dockon_bundle",
+  );
+  if (bundledNode) {
+    await expect(
+      page.getByRole("combobox", { name: "Sürüm", exact: true }),
+    ).toHaveValue(bundledNode.version, { timeout: 35000 });
+    await expect(page.getByRole("button", { name: "Kurulu", exact: true }))
+      .toBeDisabled();
+  }
 
   await page
     .getByRole("button", { name: "Sistem araçlarını bul", exact: true })
@@ -258,7 +268,9 @@ try {
   await nodeTool
     .getByRole("button", { name: "Bu aracı kullan", exact: true })
     .click();
-  await page.locator(".runtime-item").filter({ hasText: "Node.js" }).waitFor();
+  await expect(
+    page.locator(".runtime-item").filter({ hasText: "Kullanıcı seçimi" }),
+  ).toHaveCount(1);
   const manualPath = page.getByLabel("Çalıştırılabilir dosyanın tam yolu", {
     exact: true,
   });

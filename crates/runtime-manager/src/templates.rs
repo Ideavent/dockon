@@ -8,16 +8,29 @@ use dockon_core::{Manifest, ProjectTools, RuntimeInstallation};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::process::Command;
 
+pub struct CreateTemplateRequest<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub root: &'a Path,
+    pub installation_id: &'a str,
+    pub cgi: Option<&'a str>,
+    pub template: &'a str,
+    pub tools: ProjectTools,
+}
+
 pub async fn create(
     manager: &RuntimeManager,
-    id: &str,
-    name: &str,
-    root: &Path,
-    installation_id: &str,
-    cgi: Option<&str>,
-    template: &str,
-    tools: ProjectTools,
+    request: CreateTemplateRequest<'_>,
 ) -> Result<Manifest> {
+    let CreateTemplateRequest {
+        id,
+        name,
+        root,
+        installation_id,
+        cgi,
+        template,
+        tools,
+    } = request;
     validate_identity(id, name)?;
     if !root.is_absolute() || root.exists() {
         bail!("New project directory must be absolute and must not already exist");

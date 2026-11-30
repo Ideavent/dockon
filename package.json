@@ -1,12 +1,14 @@
 {
   "name": "dockon-workspace",
+  "version": "0.1.13",
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "scripts": {
     "dev": "pnpm --filter @dockon/desktop dev",
     "build": "pnpm --filter @dockon/desktop build",
     "desktop": "pnpm --filter @dockon/desktop tauri dev",
-    "typecheck": "pnpm --filter @dockon/desktop typecheck"
+    "typecheck": "pnpm --filter @dockon/desktop typecheck",
+    "format:check": "prettier --check \"apps/desktop/src/**/*.{ts,tsx,css}\""
   },
   "devDependencies": {
     "@playwright/test": "^1.65.0",

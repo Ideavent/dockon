@@ -39,6 +39,8 @@ pub fn allowed(url: &Url) -> bool {
         )
 }
 
+pub const USER_AGENT: &str = concat!("dockon/", env!("CARGO_PKG_VERSION"));
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,6 +59,13 @@ mod tests {
             assert!(!allowed(&Url::parse(value).unwrap()));
         }
     }
+
+    #[test]
+    fn user_agent_matches_package_version() {
+        assert!(USER_AGENT.starts_with("dockon/"));
+        assert_eq!(USER_AGENT, format!("dockon/{}", env!("CARGO_PKG_VERSION")));
+        assert!(Transport::new().is_ok());
+    }
 }
 #[derive(Clone)]
 pub struct Transport(pub reqwest::Client);
@@ -64,7 +73,7 @@ impl Transport {
     pub fn new() -> Result<Self> {
         Ok(Self(
             reqwest::Client::builder()
-                .user_agent("dockon/0.1.0")
+                .user_agent(USER_AGENT)
                 .connect_timeout(Duration::from_secs(15))
                 .timeout(Duration::from_secs(180))
                 .redirect(reqwest::redirect::Policy::custom(|attempt| {

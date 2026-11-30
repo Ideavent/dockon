@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "../../components/ui/button";
 import { request, waitOperation, type Operation } from "../../ipc/client";
 import { InstallVersion } from "../runtimes/InstallVersion";
-import { runtimeNames } from "../runtimes/RuntimePage";
+import { isProjectWebServer, runtimeNames } from "../runtimes/RuntimePage";
 import {
   waitForTask,
   type Preset,
@@ -48,6 +48,7 @@ type Installation = {
   runtime: string;
   version: string;
   platform: string;
+  source: string;
 };
 type Detection = {
   root: string;
@@ -367,7 +368,7 @@ export function ProjectWizard({
         "composer",
         "android-tools",
       ].includes(i.runtime) &&
-      (i.runtime !== "apache" || i.platform.startsWith("windows-")) &&
+      (i.runtime !== "apache" || isProjectWebServer(i)) &&
       (mode === "import"
         ? i.runtime === runtime
         : creatingPhp

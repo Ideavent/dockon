@@ -15,6 +15,10 @@ esac
 
 stage=.local/macos-installer
 mkdir -p "$stage"
+stage=$(cd "$stage" && pwd -P)
+stack=$(mktemp -d "$stage/stack-$target.XXXXXX")
+trap 'rm -rf -- "$stack"' EXIT
+bash scripts/stage-macos-stack.sh "$stage" "$target" "$stack"
 cargo build --locked --release --target "$target" \
   -p dockon-daemon --bin dockon-daemon --bin dockon-runner --bin dockonctl \
   -p dockon-router --bin dockon-hosts-helper
@@ -23,4 +27,5 @@ for binary in dockon-daemon dockon-runner dockonctl dockon-hosts-helper; do
 done
 
 pnpm --filter @dockon/desktop tauri build --ci --target "$target" \
-  --config src-tauri/tauri.macos-installer.json -- --locked
+  --config src-tauri/tauri.macos-installer.json \
+  --config "$stack/bundle.json" -- --locked

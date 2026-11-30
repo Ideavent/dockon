@@ -40,7 +40,7 @@ pub fn root() -> Result<PathBuf> {
     Ok(root)
 }
 
-pub fn project_path(slug: &str) -> Result<PathBuf> {
+fn validate_slug(slug: &str) -> Result<()> {
     if slug.is_empty()
         || slug.len() > 63
         || slug.starts_with('-')
@@ -51,9 +51,21 @@ pub fn project_path(slug: &str) -> Result<PathBuf> {
     {
         bail!("Use a folder name with lowercase letters, digits and hyphens");
     }
-    let root = root()?;
-    fs::create_dir_all(&root)?;
+    Ok(())
+}
+
+fn project_path_in(root: &std::path::Path, slug: &str) -> Result<PathBuf> {
+    validate_slug(slug)?;
+    if !root.is_absolute() {
+        bail!("The www directory must be an absolute path");
+    }
+    fs::create_dir_all(root)?;
     Ok(root.join(slug))
+}
+
+pub fn project_path(slug: &str) -> Result<PathBuf> {
+    validate_slug(slug)?;
+    project_path_in(&root()?, slug)
 }
 
 fn scan(root: PathBuf) -> Result<Workspace> {
@@ -109,4 +121,82 @@ fn is_reparse_point(entry: &fs::DirEntry) -> Result<bool> {
 #[cfg(not(windows))]
 fn is_reparse_point(_: &fs::DirEntry) -> Result<bool> {
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("dockon-workspace-{label}-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn project_path_rejects_invalid_and_traversal_slugs() {
+        for invalid in [
+            "",
+            "-leading",
+            "trailing-",
+            "UpperCase",
+            "has_underscore",
+            "has space",
+            "has.dot",
+            "..",
+            "../escape",
+            "a/b",
+            r"a\b",
+            "c:drive",
+            "null\0byte",
+            &"a".repeat(64),
+        ] {
+            assert!(
+                project_path(invalid).is_err(),
+                "expected rejection for slug {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn project_path_in_accepts_valid_slugs_and_rejects_relative_roots() {
+        let dir = TempDir::new("slugs");
+        let www = dir.0.join("www");
+        for valid in ["a", "my-app", "shop-2026", &"a".repeat(63)] {
+            let resolved = project_path_in(&www, valid).unwrap();
+            assert_eq!(resolved, www.join(valid));
+            assert!(www.is_dir());
+        }
+        assert!(project_path_in(std::path::Path::new("relative/www"), "valid-app").is_err());
+    }
+
+    #[test]
+    fn scan_detects_static_sites_and_handles_missing_root() {
+        let dir = TempDir::new("scan");
+        let missing = scan(dir.0.join("does-not-exist")).unwrap();
+        assert!(!missing.exists);
+        assert!(missing.folders.is_empty());
+
+        fs::create_dir_all(dir.0.join("zeta/public")).unwrap();
+        fs::write(dir.0.join("zeta/public/index.html"), "<h1>hi</h1>").unwrap();
+        fs::create_dir_all(dir.0.join("alpha")).unwrap();
+        fs::write(dir.0.join("readme.txt"), "not a folder").unwrap();
+
+        let workspace = scan(dir.0.clone()).unwrap();
+        assert!(workspace.exists);
+        assert_eq!(workspace.folders.len(), 2);
+        assert_eq!(workspace.folders[0].name, "alpha");
+        assert!(!workspace.folders[0].static_site);
+        assert_eq!(workspace.folders[1].name, "zeta");
+        assert!(workspace.folders[1].static_site);
+    }
 }

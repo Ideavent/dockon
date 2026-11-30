@@ -18,7 +18,7 @@ try {
         }
     }
     $acl = Get-Acl -LiteralPath $directory
-    foreach ($relative in 'apache/bin/httpd.exe', 'php/php-cgi.exe', 'mysql/bin/mysqld.exe', 'postgres/bin/postgres.exe', 'postgres/bin/initdb.exe', 'mailpit/mailpit.exe', 'caddy/caddy.exe') {
+    foreach ($relative in 'apache/bin/httpd.exe', 'nginx/nginx.exe', 'node/node.exe', 'node/node_modules/npm/bin/npm-cli.js', 'php/php.exe', 'php/php-cgi.exe', 'mysql/bin/mysqld.exe', 'postgres/bin/postgres.exe', 'postgres/bin/initdb.exe', 'mailpit/mailpit.exe', 'caddy/caddy.exe') {
         if (!(Test-Path -LiteralPath "$directory/bin/$relative" -PathType Leaf)) {
             throw "Bundled runtime is missing: $relative"
         }
@@ -36,11 +36,13 @@ try {
             Start-Sleep -Milliseconds 300
         }
         if (!$ready) { throw 'Installed daemon did not become ready.' }
-        foreach ($runtime in 'apache', 'php', 'php-cgi') {
+        foreach ($runtime in 'apache', 'nginx', 'node', 'php', 'php-cgi') {
             if (!($runtimeReply.data | Where-Object { $_.runtime -eq $runtime -and $_.source -eq 'dockon_bundle' })) {
                 throw "Installed daemon did not register bundled runtime: $runtime"
             }
         }
+        node "$PSScriptRoot/bundled-runtime-smoke.mjs" "$env:DOCKON_DATA_DIR"
+        if ($LASTEXITCODE -ne 0) { throw 'Bundled runtime smoke test failed.' }
     }
     finally {
         if (!$daemon.HasExited) {

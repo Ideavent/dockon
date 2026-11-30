@@ -1,111 +1,228 @@
-# Dockon
+<p align="center">
+  <img src="apps/desktop/public/dockon-logo.svg" alt="Dockon" width="260" />
+</p>
 
-Dockon, [Ideavent](https://ideavent.tr/) tarafından geliştirilen ve ücretsiz sunulan bir yerel geliştirme ortamı yöneticisidir. Projelerini tek bir masaüstü uygulamasından başlatıp durdurabilir, her proje için çalışma zamanı seçebilir, yerel adresleri ve günlükleri yönetebilirsin.
+<p align="center">
+  <strong>English</strong> | <a href="README.tr.md">Türkçe</a>
+</p>
 
-Dockon aktif olarak geliştiriliyor ve topluluk katkılarına açık. Hangi özelliklerin hazır olduğunu ve platformlara göre kapsamını [geliştirme durumu](docs/progress.md) ve [uyumluluk tablosundan](docs/compatibility-matrix.md) inceleyebilirsin.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
+  <a href="https://github.com/Ideavent/dockon/releases"><img src="https://img.shields.io/github/v/release/Ideavent/dockon" alt="Latest Release" /></a>
+  <a href="https://github.com/Ideavent/dockon/actions/workflows/ci.yml"><img src="https://github.com/Ideavent/dockon/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
+  <img src="https://img.shields.io/badge/stack-Rust%20%2B%20Tauri%202-orange.svg" alt="Stack: Rust + Tauri 2" />
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS-informational.svg" alt="Platforms: Windows | macOS" />
+</p>
 
-## Katkıda bulun
+<p align="center">
+  <strong>Free, MIT-licensed, zero-Docker, per-project native local development runtime &amp; service manager for Windows and macOS.</strong><br />
+  Run side-by-side web servers, languages, databases, caches, local mail, and <code>.test</code> HTTPS domains natively — without container VM overhead or global <code>PATH</code> pollution.
+</p>
 
-- **Hata bildir.** GitHub’da bir [issue](https://github.com/Ideavent/dockon/issues) aç. Dockon sürümünü, işletim sistemini, hatayı tekrar oluşturma adımlarını ve beklediğin sonucu ekle.
-- **Özellik öner.** Çözmek istediğin sorunu ve özelliğin hangi iş akışında işe yarayacağını bir issue’da anlat.
-- **Kod veya dokümantasyon katkısı gönder.** Değişikliğini ayrı bir dalda yap, ilgili kontrolleri çalıştır ve bir [pull request](https://github.com/Ideavent/dockon/pulls) aç. Açıklamada neyi değiştirdiğini ve nasıl doğruladığını belirt.
+---
 
-## Windows development
+## Why Dockon?
 
-From C:\dockon_build in PowerShell:
+Modern local development often forces a trade-off between heavyweight container VMs that consume gigabytes of RAM or fragile global toolchain installs that conflict across projects.
 
-```powershell
-. .\scripts\Enter-Dev.ps1
+**Dockon** (built by [Ideavent](https://ideavent.tr/) in Rust and Tauri 2) takes a native-first approach:
+
+- **Zero Docker required** — projects run as native local processes managed via Windows Job Objects and Unix process groups, with fast startup and minimal memory footprint. (An optional Docker/Podman container provider is also available when you need container workloads.)
+- **Zero global `PATH` pollution** — runtimes and SDKs install side-by-side into isolated per-user directories and bind explicitly per project. Installing a new version never breaks or switches an existing project.
+- **Per-project isolation** — each project gets its own runtime version, web server, database data directory, credentials, local domain, mail capture, and scoped tasks.
+
+---
+
+## Features
+
+### Web Servers
+- **Apache, Nginx, Caddy, and PHP built-in server** — bundled in desktop installers and configurable per project.
+- **Live web server switching** — switch frontends for dynamic-port static and PHP-FastCGI sites with staged readiness checks and automatic rollback on failure.
+
+### Side-by-Side Runtimes & SDKs
+- **Managed, checksum-verified installs** — side-by-side **PHP** (+ **Composer**), **Node.js**, **Python**, **Go**, **.NET SDK**, **Java (Eclipse Temurin JDK)**, **Android SDK** command-line tools, and **Flutter SDK**.
+- **Explicit system runtime opt-in** — bind an existing system executable (including **Rust / Cargo**, Apache, or Nginx) without silent auto-discovery.
+- **Offline catalog caching & update detection** — tracks stable upstream releases and re-verifies stored executable digests on startup.
+
+### Databases & Snapshots
+- **Isolated per-project native databases** — bundled native **PostgreSQL** (`17.12`, SCRAM-SHA-256) and **MySQL** (`8.4.13`) on Windows with per-project data directories and auto-generated credentials stored in the private user data directory.
+- **Verified SQL snapshots & non-destructive restore** — take `pg_dump` / `mysqldump` snapshots (up to 8 MiB) verified with SHA-256 sidecar digests and restore them as a new database in the same project or another running project on the same engine without overwriting original databases.
+- **Optional container provider** — run auxiliary or application services via Docker or Podman with digest-pinned images (`@sha256:...`), ownership labels, loopback-only published ports, and isolated networks/volumes.
+
+### Caches & Local Email
+- **Portable native caches** — verified portable Windows x64 builds of **Redis** (loopback, AOF, protected mode) and **Memcached** (loopback, UDP disabled) started alongside your project.
+- **Bundled Mailpit** — per-project local SMTP capture on port 25 (`mail.<domain>`), HTTP API (`http://mail.<domain>/api/v1/`), and local web inbox (`http://webmail.<domain>`).
+
+### Local `.test` Domains & HTTPS
+- **Loopback-only Caddy reverse proxy** — binds strictly to loopback with the admin API, config autosave, and automatic trust disabled.
+- **Custom suffixes & automatic collision fallback** — defaults to `.test` (editable globally or per project) and automatically picks an available hostname if occupied.
+- **Scoped OS hosts helper** — previews exact changes with a one-use approval token, edits only a UUID-marked block in the OS hosts file, creates timestamped backups, and safely comments out conflicting Laragon loopback records on Windows.
+- **Local HTTPS** — per-project TLS powered by Caddy's private internal CA, with explicit current-user Windows `ROOT` store trust management.
+
+### Presets, Templates & Developer Workflows
+- **Shareable `dockon.json` presets** — save, export, import, or auto-detect repository presets carrying runtime/SDK labels, task shortcuts, mail, database, and SSL settings (passwords and machine-specific paths are automatically stripped).
+- **Framework templates** — scaffold new projects with published stable releases:
+  - **PHP**: Laravel, Symfony, CodeIgniter 4, CakePHP
+  - **Node.js / Vite**: React, Vue, Svelte
+  - **Python**: Django, Flask
+  - **Java**: Spring Boot
+  - **Flutter**: Android + Web targets
+- **Safe Git HTTPS import** — clone repositories over HTTPS only (isolated git config, no submodule recursion) with automatic launch profile, lockfile, and version hint detection.
+- **Project tasks & health checks** — run scoped dependency installs, tests, Laravel queue workers, Vite dev servers, or Flutter web/Android/AVD workflows that stop with the project; diagnose missing toolchains, PHP extensions (`ext-*`), and dependencies.
+- **Diagnostics & advisories** — privacy-safe aggregate diagnostic reports, explicit public-package vulnerability lookups via [OSV](https://osv.dev/) (npm, PyPI, crates.io, Go, Packagist, NuGet), and a bilingual **English / Turkish** UI.
+- **Desktop ergonomics** — tray controls, configurable window close behavior, Windows & macOS launch-at-sign-in, reduced motion, and a Windows project PowerShell terminal pre-loaded with project-scoped `PATH`, `composer`, and `sdkmanager` helpers.
+
+---
+
+## Screenshots & Demo
+
+### Projects Dashboard
+![Dockon Projects Dashboard](docs/screenshots/dashboard.png)
+
+| New Project Wizard | Versions & Services |
+| --- | --- |
+| ![Dockon Project Wizard](docs/screenshots/project-wizard.png) | ![Dockon Runtime & Service Manager](docs/screenshots/runtimes.png) |
+
+### Local `.test` Domains, HTTPS & Mailpit
+![Dockon Local Domains and HTTPS](docs/screenshots/router-https.png)
+
+### Walkthrough Demo
+![Dockon Walkthrough Demo](docs/screenshots/demo.gif)
+
+<sub>Capture and refresh guidelines are documented in [`docs/screenshots/README.md`](docs/screenshots/README.md).</sub>
+
+---
+
+## Quick Start (End Users)
+
+The first public release is **`v0.1.13`**. Download installers directly from [GitHub Releases](https://github.com/Ideavent/dockon/releases).
+
+### Windows (x64)
+1. Download the NSIS installer (`Dockon_<version>_x64-setup.exe`) and its `.sha256` checksum from [GitHub Releases](https://github.com/Ideavent/dockon/releases).
+2. *(Optional)* Verify the checksum in PowerShell:
+   ```powershell
+   Get-FileHash .\Dockon_0.1.13_x64-setup.exe -Algorithm SHA256
+   ```
+3. Run the installer. It installs application binaries to `C:\dockon`, creates your workspace folder at `C:\dockon\www` (preserved during uninstall), and bundles PHP/PHP-CGI, Apache, Nginx, Node.js/npm, and the Visual C++ runtime.
+4. Launch **Dockon**, drop an existing folder into `C:\dockon\www` or click **`+`** to scaffold a new project, choose your runtime/database/mail options, and click **Start**.
+
+> **Windows SmartScreen note:** Windows installers are currently unsigned development/community builds. Windows SmartScreen may display a prompt on first launch; verify the release `.sha256` file before proceeding. Always choose **Stop services and quit** from the system tray before upgrading or uninstalling.
+
+### macOS (Apple Silicon `arm64` & Intel `x64`)
+1. Download the `.dmg` matching your Mac architecture (`aarch64` / `x64`) from [GitHub Releases](https://github.com/Ideavent/dockon/releases).
+2. Open the `.dmg` and drag **Dockon** to your **Applications** folder.
+3. Bundled PHP, Apache, Nginx, Node.js/npm, and Caddy are ready to select under **Settings → Versions and services** and in the project wizard.
+
+### Package Managers *(Coming Soon)*
+Winget (`winget install Ideavent.Dockon`) and Homebrew Cask (`brew install --cask dockon`) packages will be published after the initial public release.
+
+---
+
+## Build from Source (Developers)
+
+### Prerequisites
+- **Rust** (stable toolchain with `rustfmt` and `clippy`)
+- **Node.js** 24+ and **pnpm** `11.25.0`
+- Official [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS
+
+> **Windows vendored toolchain tip:** If you use a local toolchain under `.tools/`, load it into your PowerShell session first with:
+> ```powershell
+> . .\scripts\Enter-Dev.ps1
+> ```
+
+### Install, Build & Test
+
+```bash
+# Install frontend workspace dependencies
 pnpm install --frozen-lockfile
+
+# Typecheck and build the desktop frontend
+pnpm build
+
+# Build all Rust workspace crates (--workspace is required because default-members only covers daemon + example)
 cargo build --workspace
+
+# Run Rust formatting, lint, and unit tests
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+### Run the Desktop App in Dev Mode
+
+```bash
 pnpm desktop
 ```
 
-Rust toolchain is installed locally in .tools on this development machine. On other machines install stable Rust, Node 24+, pnpm 11.25.0 and official Tauri 2 prerequisites. The application does not change global PATH.
+### Integration & Smoke Tests
 
-The Windows setup creates `C:\dockon\www`. Each immediate directory appears in the Projects page. Use Configure project to detect its files and assign its local runtime. The installer preserves `www` during uninstall. Native project start and stop work without Docker. The shared native web, database, cache and mail stack is under development.
+Smoke tests run against isolated temporary data directories and never mutate your system hosts file or global `PATH`:
 
-Create/import a sample after building:
-
-```powershell
-.\scripts\New-SampleManifest.ps1
+```bash
+node scripts/smoke.mjs          # IPC auth, persistence, two-project isolation, readiness & cleanup
+node scripts/project-smoke.mjs  # Language profile detection & project lifecycle
+node scripts/runtime-smoke.mjs  # Official Node LTS download, digest check & offline catalog recovery
+node scripts/router-smoke.mjs   # Caddy loopback HTTP/HTTPS, approval tokens & rollback
 ```
 
-Open **Menu → Import manifest** and paste the returned path. The **+** button creates a project or configures an existing source folder. Registered projects have their own start and stop controls.
+Browser/WebView2 smoke checks (`node scripts/ui-smoke.mjs`, `node scripts/desktop-smoke.mjs`) expect the Vite dev server (`pnpm dev`). Set `DOCKON_EXTENDED_RUNTIMES=1` when running `runtime-smoke.mjs` to also verify PHP, .NET, Go, and Caddy downloads.
 
-Open **Settings** to download Apache, Nginx, PHP, PHP FastCGI, Node.js and other runtimes. When creating a PHP project, choose Apache, Nginx or the PHP development server and the installed version. The wizard also lets you attach a project database or continue without one. The PostgreSQL and MySQL presets run bundled Windows binaries with project-specific data directories and credentials. Open **Project settings → Versions** to change the assigned runtime later.
+### Packaging Local Installers
+- **Windows x64 NSIS**: Run `./scripts/Build-WindowsInstaller.ps1` from PowerShell. Output lands in `target/x86_64-pc-windows-msvc/release/bundle/nsis/`.
+- **macOS DMG** (requires Homebrew & Xcode Command Line Tools):
+  ```bash
+  APPLE_SIGNING_IDENTITY=- bash scripts/build-macos-installer.sh
+  ```
+  Output lands in `target/<target>/release/bundle/dmg/`.
 
-The Redis Cache and Memcached tabs download verified portable Windows x64 builds for native Windows projects. Dockon starts them with the assigned project. The Windows cache presets run with the native project.
+---
 
-Dockon prepares each project's local address when it starts. If the requested address is occupied, Dockon picks an available hostname under the configured suffix and saves it for that project. On Windows, approve the system prompt when Dockon needs to update hosts. If a Laragon-generated loopback record conflicts with a Dockon address, the hosts update comments out that record while Dockon manages the address. Enable project mail in the project wizard or project settings to use `mail.<name>.test` for SMTP on port 25, `http://mail.<name>.test/api/v1/` for the Mailpit HTTP API, and `http://webmail.<name>.test` for the inbox. Mailpit captures test messages locally.
+## Architecture & Security
 
-The **www** shortcut opens the workspace in the file manager. On Windows, a terminal shortcut opens the project folder with its selected native runtimes on the shell's PATH. The window's close button asks whether to hide Dockon in the background, stop services and quit, or cancel. **Settings → System** controls this behavior, launch at sign-in, and reduced motion.
+Dockon separates desktop presentation from local service orchestration across a modular Rust workspace and a Tauri 2 frontend:
 
-On Windows x64, select Apache on the Runtimes page to install the pinned Apache Lounge package or enter the absolute path of an existing `httpd.exe`. The project wizard supports Apache static sites with `public/index.html`.
+- **Desktop UI (`apps/desktop`)**: React, TypeScript, Vite, Tailwind CSS, TanStack Query, and Tauri 2 (`apps/desktop/src-tauri`).
+- **Rust Workspace (`crates/`)**:
+  - `dockon-core` — domain models, manifests, presets, and validation
+  - `dockon-ipc` — local-only framed IPC over Windows Named Pipes (`reject_remote_clients`) or private Unix sockets with per-launch rotating UUID bearer tokens (no TCP RPC)
+  - `dockon-persistence` — SQLite (SQLx) desired-state and operation storage
+  - `dockon-provider-native` & `dockon-provider-container` — Windows Job Objects, Unix `dockon-runner` process groups, and optional Docker/Podman CLI adapters
+  - `dockon-runtime-manager` — HTTPS allowlisted runtime downloads (25-host allowlist, SHA-256/SHA-512 verification, safe archive extraction, startup digest re-verification), SDK tools, templates, and profile detection
+  - `dockon-router` — loopback-only Caddy config generation, preview/approval tokens, scoped `dockon-hosts-helper`, and Windows current-user CA trust
+  - `dockon-orchestrator` & `dockon-daemon` — lifecycle orchestration, native databases/snapshots, caches, Mailpit SMTP forwarding, tasks, diagnostics, OSV advisories, and `dockonctl`
 
-## Project toolchains and templates
+> **Download verification disclosure:** Managed runtime downloads enforce strict HTTPS allowlists, archive traversal/size protections, and SHA-256/SHA-512 checksum verification. Cryptographic publisher signature verification (GPG / Authenticode) is not yet implemented and is explicitly disclosed in the UI.
 
-Install Composer, portable Python, Flutter SDK, Temurin Java JDK, and Android SDK command-line tools from **Versions and services**. Installed versions can coexist. Set the runtime and tools separately for each project. A PHP project with Composer selected gets a `composer` command in its Dockon PowerShell terminal. Flutter projects can use an installed JDK and either a managed Android SDK directory or an existing SDK directory.
+### Documentation & Policies
+- **Architecture Decision Records**: [`docs/adr/`](docs/adr/) ([0001 Foundation](docs/adr/0001-foundation.md), [0002 Hybrid Execution](docs/adr/0002-hybrid-execution.md), [0003 AI Provider Boundary](docs/adr/0003-ai-provider-boundary.md), [0004 Runtime Binding](docs/adr/0004-runtime-binding.md), [0005 Local Routing](docs/adr/0005-local-routing.md))
+- **Specs & Status**: [Web Server Boundary](docs/web-server-boundary.md) · [Compatibility Matrix](docs/compatibility-matrix.md) · [Development Progress](docs/progress.md)
+- **Community & Governance**: [Security Policy](SECURITY.md) · [Contributing Guide](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Changelog](CHANGELOG.md)
 
-Choose a language in **New project** to see its templates. Dockon resolves the published stable template at creation time. PHP supports Laravel, CodeIgniter, CakePHP, and Symfony. Node.js supports React, Vue, and Svelte with Vite. Python supports Django and Flask. Java supports Spring Boot. Flutter creates Android and web targets and the Dockon **Start** action runs the web target. Flutter on Windows requires Git. Use `sdkmanager --list` and `sdkmanager --licenses` in the Flutter project's SDK terminal to install the Android platform packages and accept their licenses.
+---
 
-## Project setup and maintenance
+## Roadmap
 
-Use **New project → Import from Git** to clone an HTTPS repository into the workspace. Dockon detects launch profiles, common lockfiles and runtime version hints. Explicitly opt into running repository scripts to install dependencies, or start the imported project after setup.
+Planned improvements tracked for upcoming releases:
 
-Each project's **Tasks** page can install dependencies, run tests, start a Laravel queue worker or start a Vite server. Tasks are scoped to the project and stop with it. Flutter projects can start the web preview, run on connected Android devices and boot existing Android virtual devices. **Health checks** reports missing toolchains, PHP extensions and dependencies with links to the related project settings.
+- [ ] Apache `.htaccess` rule execution support for PHP/static sites
+- [ ] Automated local CA trust adapters for macOS and Linux
+- [ ] Code-signed Windows installer binaries
+- [ ] Winget and Homebrew Cask publication following the first public release
+- [ ] Linux desktop packaging (`.deb` / `.AppImage`) and XDG autostart support
+- [ ] Scoped project terminal launchers for macOS and Linux
+- [ ] Expanded framework templates and publisher cryptographic signature verification (GPG / Authenticode)
 
-In **Database**, take a MySQL or PostgreSQL snapshot and restore it as a new database in the same project or a different running project using the same database engine. The original databases are preserved. Snapshots currently support SQL dumps up to 8 MiB.
+---
 
-In **Presets and sharing**, save a reusable project configuration or export a portable `dockon.json`. Use the preset selector in a new project's wizard, import a shared preset file, or apply a portable `dockon.json` detected in a repository. Presets carry runtime and SDK version labels, task shortcuts, mail, database and SSL configuration. Passwords, executable paths and machine-specific SDK directories are excluded.
+## Contributing & Contact
 
-## Checks
+Contributions of bug reports, feature proposals, code, tests, and documentation are welcome! Please read the [Contributing Guide](CONTRIBUTING.md) and [Code of Conduct](CODE_OF_CONDUCT.md) before opening an [issue](https://github.com/Ideavent/dockon/issues) or [pull request](https://github.com/Ideavent/dockon/pulls).
 
-```powershell
-pnpm build
-cargo fmt --all -- --check
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-node scripts/smoke.mjs
-node scripts/project-smoke.mjs
-node scripts/runtime-smoke.mjs
-node scripts/router-smoke.mjs
-node scripts/ui-smoke.mjs
-node scripts/desktop-smoke.mjs
-```
+- **Security vulnerabilities**: Please follow our private reporting process in [`SECURITY.md`](SECURITY.md).
+- **Questions & feedback**: Reach out at [alpay@ideavent.tr](mailto:alpay@ideavent.tr).
 
-The smoke test uses an isolated temporary data directory. It verifies real IPC/auth, persistence, two-project isolation, HTTP readiness, idempotence, failure and cleanup.
+---
 
-The browser/native UI checks expect the Vite dev server to be running (`pnpm dev`). `desktop-smoke.mjs` is a Windows WebView2 test; its temporary debugging port is loopback-only and enabled exclusively on the isolated test process, never in normal app configuration.
+## License
 
-
-`runtime-smoke.mjs` downloads the current official Node LTS into an isolated test data directory, verifies its digest/version, runs a project and checks offline catalog recovery. Set `DOCKON_EXTENDED_RUNTIMES=1` to also download and verify supported PHP/.NET/Go/Caddy artifacts and launch project profiles. These are network integration checks, not publisher signature verification.
-
-## Windows x64 installer
-
-Increment the workspace, desktop package and Tauri versions for each installer release. Regenerate `Cargo.lock` after changing the workspace version. The setup filename and Windows installed-app entry show the release version.
-
-Run `./scripts/Build-WindowsInstaller.ps1` from PowerShell after installing the development dependencies. The setup executable and its SHA-256 file appear in `target/x86_64-pc-windows-msvc/release/bundle/nsis`. The installer uses administrator elevation to put application binaries in `C:\dockon`. Dockon runs under the signed-in user's account and stores project metadata, runtimes and backups in their user data directory. Choose **Stop services and quit** in the tray before updating or uninstalling. Uninstall preserves user data.
-
-The Windows installer is an unsigned development build.
-
-**Local domains** lists configured addresses. Change the shared suffix (initially `.test`) and the default SSL setting for new routes there. Existing projects keep their SSL choice when the default changes. Each project can toggle SSL under **Project settings → Mail and address**. Windows asks for administrator approval when local DNS records need to be registered. Trusting the Dockon CA for HTTPS is a separate action in project settings and targets the current Windows user’s ROOT store.
-
-## macOS installer
-
-On an Apple Silicon or Intel Mac, install the project dependencies and build a development DMG for that Mac:
-
-```sh
-pnpm install --frozen-lockfile
-APPLE_SIGNING_IDENTITY=- bash scripts/build-macos-installer.sh
-```
-
-The DMG is written to `target/<target>/release/bundle/dmg/`. The **Dockon macOS installer** GitHub Actions workflow can also build both architectures and supports notarization when the Apple signing credentials are configured.
-
-## İletişim
-
-Proje hakkında soruların için [alpay@ideavent.tr](mailto:alpay@ideavent.tr) adresine yazabilirsin.
-
-## Lisans
-
-Dockon kaynak kodu [MIT Lisansı](LICENSE) kapsamında sunulur. Üçüncü taraf bileşenler kendi lisanslarına tabidir.
+Dockon source code is licensed under the [MIT License](LICENSE) (`Copyright (c) 2026 Ideavent`). Bundled and downloaded third-party runtimes and tools remain subject to their respective upstream licenses.

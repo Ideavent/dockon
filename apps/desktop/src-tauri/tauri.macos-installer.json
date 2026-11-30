@@ -3,11 +3,18 @@
     "active": true,
     "targets": ["dmg"],
     "icon": ["icons/icon.icns"],
+    "macOS": { "entitlements": "runtime-entitlements.plist" },
     "externalBin": [
       "../../../.local/macos-installer/dockon-daemon",
       "../../../.local/macos-installer/dockon-runner",
       "../../../.local/macos-installer/dockon-hosts-helper",
-      "../../../.local/macos-installer/dockonctl"
+      "../../../.local/macos-installer/dockonctl",
+      "../../../.local/macos-installer/php",
+      "../../../.local/macos-installer/php-cgi",
+      "../../../.local/macos-installer/httpd",
+      "../../../.local/macos-installer/nginx",
+      "../../../.local/macos-installer/node",
+      "../../../.local/macos-installer/caddy"
     ]
   }
 }

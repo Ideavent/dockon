@@ -1,0 +1,114 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in Dockon
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug!
+        **Security vulnerabilities must not be reported here.** Please use [GitHub Private Vulnerability Reporting](https://github.com/Ideavent/dockon/security/advisories/new) or follow `SECURITY.md`.
+
+  - type: dropdown
+    id: os_arch
+    attributes:
+      label: Operating System & Architecture
+      description: Which OS and CPU architecture are you running Dockon on?
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - macOS Apple Silicon (arm64)
+        - macOS Intel (x64)
+        - Linux (x64)
+        - Linux (arm64)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Dockon Version
+      description: Version shown in the Dockon UI, Diagnostics JSON, or `Cargo.toml`.
+      placeholder: "0.1.13"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Install Method
+      description: How did you install or run Dockon?
+      options:
+        - Windows NSIS Installer (.exe)
+        - macOS DMG (.dmg)
+        - Built from Source
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      description: Which area of Dockon is affected?
+      options:
+        - Desktop UI (apps/desktop)
+        - Daemon / IPC (crates/daemon, crates/ipc)
+        - Runtimes & SDKs (crates/runtime-manager)
+        - Local Routing / HTTPS / Hosts (crates/router)
+        - Databases / Caches / Mailpit (crates/orchestrator)
+        - Containers (crates/provider-container)
+        - Templates / Git Import / Presets
+        - Installer / Packaging
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Provide clear, numbered steps so maintainers can reproduce the issue.
+      placeholder: |
+        1. Create or open a project with ...
+        2. Switch web server / start runtime / click ...
+        3. Observe error ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior
+      description: What happened instead? Include exact error messages if shown.
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Privacy-Safe Diagnostics JSON
+      description: Optional. Copy the aggregate Diagnostics JSON from Dockon's Diagnostics page (it omits local file paths, project names, and secrets). Redact any extra logs you attach.
+      render: json
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-Submission Checklist
+      options:
+        - label: I searched existing open and closed issues to avoid duplicates.
+          required: true
+        - label: I confirmed this is not a security vulnerability (security issues go to `SECURITY.md`).
+          required: true
+        - label: I verified that no passwords, API keys, or private credentials are included in this report.
+          required: true

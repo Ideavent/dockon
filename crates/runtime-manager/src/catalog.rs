@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-const APACHE_VERSION: &str = "2.4.71-261112";
+pub(crate) const APACHE_VERSION: &str = "2.4.71-261112";
 const APACHE_URL: &str =
     "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.71-261112-Win64-VS18.zip";
 const APACHE_SHA512: &str = "CA0EB9067369D4E4A596A5ED7E31D53BEE70F2524B1A671AA70CC0E8E07C838726B4CD6B22249FF3180171B7B8DD011DCF44DFA38CE5005373878635EF8894F9";
@@ -69,6 +69,28 @@ pub(crate) fn node_platform() -> Result<(&'static str, &'static str)> {
     };
     Ok((os, arch))
 }
+
+fn node_binary_available(entry: &Value, os: &str, arch: &str) -> bool {
+    let capability = match os {
+        "darwin" => format!("osx-{arch}-tar"),
+        "win" => format!("win-{arch}-zip"),
+        _ => format!("{os}-{arch}"),
+    };
+    entry["files"]
+        .as_array()
+        .is_some_and(|files| files.iter().any(|file| file.as_str() == Some(&capability)))
+}
+
+#[cfg(test)]
+#[test]
+fn filters_node_releases_by_native_binary() {
+    let release = serde_json::json!({"files": ["osx-x64-tar", "osx-arm64-pkg", "win-x64-zip", "linux-arm64"]});
+    assert!(node_binary_available(&release, "darwin", "x64"));
+    assert!(!node_binary_available(&release, "darwin", "arm64"));
+    assert!(node_binary_available(&release, "win", "x64"));
+    assert!(node_binary_available(&release, "linux", "arm64"));
+}
+
 fn parse_version(value: &str) -> Option<semver::Version> {
     semver::Version::parse(value.trim_start_matches('v').trim_start_matches("go")).ok()
 }
@@ -151,6 +173,8 @@ pub async fn versions(http: &Transport, runtime: &str) -> Result<(Vec<Version>, 
         };
         let note = if windows_x64 {
             "Apache Lounge Win64. Requires the Microsoft Visual C++ Redistributable."
+        } else if cfg!(target_os = "macos") {
+            "The macOS installer includes Apache. The bundled version appears when installed."
         } else {
             "Managed Apache is available on Windows x64. Select a system Apache executable on this platform."
         };
@@ -166,6 +190,8 @@ pub async fn versions(http: &Transport, runtime: &str) -> Result<(Vec<Version>, 
             .collect();
         let note = if cfg!(windows) {
             "The publisher classifies Nginx for Windows as beta. The managed package targets Windows x64."
+        } else if cfg!(target_os = "macos") {
+            "The macOS installer includes Nginx. The bundled version appears when installed."
         } else {
             "Select a system Nginx executable on this platform."
         };
@@ -173,15 +199,26 @@ pub async fn versions(http: &Transport, runtime: &str) -> Result<(Vec<Version>, 
     }
     let mut result=match runtime {
         "node"=>{
+            let (os, arch) = node_platform()?;
             let index:Vec<Value>=http.json("https://nodejs.org/dist/index.json").await?;
-            let schedule:Value=http.json("https://raw.githubusercontent.com/nodejs/Release/main/schedule.json").await?;
+            let schedule = tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                http.json::<Value>("https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"),
+            ).await.ok().and_then(Result::ok);
             let today=chrono::Utc::now().format("%Y-%m-%d").to_string();
-            index.into_iter().filter_map(|entry|{let value=entry["version"].as_str()?.trim_start_matches('v');let version=semver::Version::parse(value).ok()?;if !version.pre.is_empty(){return None;}
-                let end=schedule[format!("v{}",version.major)]["end"].as_str().map(str::to_owned);
-                Some(Version{version:value.into(),support:if end.is_some_and(|date|date<today){"eol"}else if entry["lts"].is_string(){"lts"}else{"current"}.into()})}).collect()
+            index.into_iter().filter(|entry|node_binary_available(entry, os, arch)).filter_map(|entry|{let value=entry["version"].as_str()?.trim_start_matches('v');let version=semver::Version::parse(value).ok()?;if !version.pre.is_empty(){return None;}
+                let end=schedule.as_ref().and_then(|schedule|schedule[format!("v{}",version.major)]["end"].as_str());
+                Some(Version{version:value.into(),support:if end.is_some_and(|date|date<today.as_str()){"eol"}else if end.is_none(){"publisher_release_support_unverified"}else if entry["lts"].is_string(){"lts"}else{"current"}.into()})}).collect()
         }
         "php" | "php-cgi"=>{
-            if std::env::consts::OS!="windows"||std::env::consts::ARCH!="x86_64"{return Ok((vec![],Some("Managed PHP binaries currently cover Windows x64 NTS; use an explicitly selected system PHP or a container on this platform".into())));}
+            if !cfg!(all(windows, target_arch = "x86_64")) {
+                let note = if cfg!(target_os = "macos") {
+                    "The macOS installer includes PHP and PHP CGI. The bundled version appears when installed."
+                } else {
+                    "Select a system PHP executable on this platform."
+                };
+                return Ok((vec![], Some(note.into())));
+            }
             let index:Value=http.json("https://windows.php.net/downloads/releases/releases.json").await?;
             index.as_object().context("Invalid PHP catalog")?.values().filter_map(|entry|Some(Version{version:entry["version"].as_str()?.into(),support:"publisher_release_support_unverified".into()})).collect()
         }
@@ -261,17 +298,7 @@ pub async fn artifact(http: &Transport, runtime: &str, version: &str) -> Result<
             if !semver::Version::parse(version)?.pre.is_empty() {
                 bail!("Prerelease runtime installation is not enabled");
             }
-            let file_platform = if os == "darwin" { "osx" } else { os };
-            let file_kind = if os == "win" { "zip" } else { "tar" };
-            let capability = if os == "linux" {
-                format!("linux-{arch}")
-            } else {
-                format!("{file_platform}-{arch}-{file_kind}")
-            };
-            if !selected["files"]
-                .as_array()
-                .is_some_and(|v| v.iter().any(|f| f.as_str() == Some(&capability)))
-            {
+            if !node_binary_available(selected, os, arch) {
                 bail!("Publisher has no Node.js binary for this platform");
             }
             value.prefix = format!("node-v{version}-{os}-{arch}");
@@ -476,4 +503,57 @@ fn safe_filename(name: &str) -> Result<()> {
         bail!("Invalid publisher artifact filename");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    #[test]
+    fn checksum_parses_standard_and_star_prefixed_manifests() {
+        let manifest = "\
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  node-v22.10.0-win-x64.zip
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb *caddy_2.11.0_windows_amd64.zip
+
+malformed-line-without-filename
+cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  other-node-v22.10.0-win-x64.zip
+";
+        assert_eq!(
+            checksum(manifest, "node-v22.10.0-win-x64.zip").unwrap(),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+        assert_eq!(
+            checksum(manifest, "caddy_2.11.0_windows_amd64.zip").unwrap(),
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        );
+        assert!(checksum(manifest, "missing.zip").is_err());
+        assert!(checksum(manifest, "win-x64.zip").is_err());
+    }
+
+    #[test]
+    fn safe_filename_rejects_traversal_and_control_characters() {
+        for valid in [
+            "php-8.4.5-nts-Win32-vs17-x64.zip",
+            "go1.24.0.windows-amd64.zip",
+            "caddy_2.11.9_mac_arm64.tar.gz",
+        ] {
+            safe_filename(valid).unwrap();
+        }
+        for invalid in [
+            "",
+            "../evil.zip",
+            "a..b.zip",
+            "nested/file.zip",
+            r"nested\file.zip",
+            "C:file.zip",
+            "file\n.zip",
+            "file\r.zip",
+            "file\0.zip",
+        ] {
+            assert!(
+                safe_filename(invalid).is_err(),
+                "expected rejection for {invalid:?}"
+            );
+        }
+    }
 }

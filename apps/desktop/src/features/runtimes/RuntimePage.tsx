@@ -62,6 +62,19 @@ export const runtimeNames: Record<string, string> = {
   "android-tools": "Android SDK Tools",
   rust: "Rust / Cargo",
 };
+export function isProjectWebServer(runtime: {
+  runtime: string;
+  platform: string;
+  source: string;
+}) {
+  return (
+    runtime.runtime === "nginx" ||
+    (runtime.runtime === "apache" &&
+      (runtime.platform.startsWith("windows-") ||
+        (runtime.platform.startsWith("macos-") &&
+          runtime.source === "dockon_bundle")))
+  );
+}
 const labels = {
   tr: {
     title: "Sürümler ve servisler",
@@ -75,6 +88,8 @@ const labels = {
     system: "Sistem araçları",
     optIn: "Bu aracı kullan",
     explicit: "Kullanıcı seçimi",
+    bundled: "Dockon ile hazır gelir",
+    ready: "Kurulu",
     digest: "Yayıncı özeti doğrulandı",
     details: "Kaynak ve konum",
     unsigned: "Yayıncı imzası doğrulanmadı",
@@ -100,6 +115,8 @@ const labels = {
     system: "System tools",
     optIn: "Use this tool",
     explicit: "Explicit system selection",
+    bundled: "Included with Dockon",
+    ready: "Installed",
     digest: "Publisher digest verified",
     details: "Source and location",
     unsigned: "Publisher signature not verified",
@@ -159,7 +176,8 @@ export function RuntimePage({
       !catalog.data.versions.some((v) => v.version === version)
     )
       setVersion(
-        catalog.data.versions.find((v) => v.support === "lts")?.version ||
+        catalog.data.versions.find((v) => v.support === "bundled")?.version ||
+          catalog.data.versions.find((v) => v.support === "lts")?.version ||
           catalog.data.versions[0]?.version ||
           "",
       );
@@ -197,6 +215,9 @@ export function RuntimePage({
     candidates.error?.message;
   const current =
     installed.data?.filter((entry) => entry.runtime === runtime) ?? [];
+  const installedVersion = catalog.data?.versions.some(
+    (entry) => entry.version === version && entry.support === "bundled",
+  );
   return (
     <>
       <section className="page-heading">
@@ -282,28 +303,34 @@ export function RuntimePage({
                 onChange={(event) => setVersion(event.target.value)}
                 disabled={!catalog.data?.versions.length}
               >
-                {!catalog.data?.versions.length && <option value="">—</option>}
+                {!catalog.data?.versions.length && (
+                  <option value="">
+                    {catalog.isSuccess ? t.noVersions : "—"}
+                  </option>
+                )}
                 {catalog.data?.versions.map((value) => (
                   <option key={value.version} value={value.version}>
                     {value.version} ·{" "}
-                    {value.support === "lts"
-                      ? "LTS"
-                      : value.support === "eol"
-                        ? lang === "tr"
-                          ? "Destek sona erdi"
-                          : "End of life"
-                        : value.support === "current"
+                    {value.support === "bundled"
+                      ? t.bundled
+                      : value.support === "lts"
+                        ? "LTS"
+                        : value.support === "eol"
                           ? lang === "tr"
-                            ? "Güncel"
-                            : "Current"
-                          : value.support ===
-                              "publisher_release_support_unverified"
+                            ? "Destek sona erdi"
+                            : "End of life"
+                          : value.support === "current"
                             ? lang === "tr"
-                              ? "Destek durumu doğrulanmadı"
-                              : "Support not verified"
-                            : lang === "tr"
-                              ? "Yayıncı sürümü"
-                              : "Publisher release"}
+                              ? "Güncel"
+                              : "Current"
+                            : value.support ===
+                                "publisher_release_support_unverified"
+                              ? lang === "tr"
+                                ? "Destek durumu doğrulanmadı"
+                                : "Support not verified"
+                              : lang === "tr"
+                                ? "Yayıncı sürümü"
+                                : "Publisher release"}
                   </option>
                 ))}
               </select>
@@ -312,6 +339,7 @@ export function RuntimePage({
                 disabled={
                   !connected ||
                   !version ||
+                  installedVersion ||
                   install.isPending ||
                   catalog.isFetching ||
                   (runtime === "android-tools" && !androidLicense)
@@ -319,7 +347,11 @@ export function RuntimePage({
                 onClick={() => install.mutate()}
               >
                 <Download size={15} />
-                {install.isPending ? t.installing : t.install}
+                {install.isPending
+                  ? t.installing
+                  : installedVersion
+                    ? t.ready
+                    : t.install}
               </Button>
             </div>
             {catalog.isFetching && (
@@ -401,7 +433,11 @@ export function RuntimePage({
                   </h2>
                   <p>
                     <ShieldCheck size={12} />
-                    {value.archive_hash ? t.digest : t.explicit}
+                    {value.source === "dockon_bundle"
+                      ? t.bundled
+                      : value.archive_hash
+                        ? t.digest
+                        : t.explicit}
                   </p>
                   <details>
                     <summary>{t.details}</summary>

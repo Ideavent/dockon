@@ -161,6 +161,9 @@ impl RuntimeManager {
             return Ok((manifest, environment));
         };
         let record = self.selected(&binding.installation_id).await?;
+        if cfg!(target_os = "macos") && record.source == "dockon_bundle" {
+            manifest.executable.clone_from(&record.executable);
+        }
         if dunce::canonicalize(&manifest.executable)? != dunce::canonicalize(&record.executable)? {
             bail!("Manifest executable differs from the selected runtime");
         }
@@ -212,7 +215,7 @@ impl RuntimeManager {
         }}
 "#
                     ),
-                    None => "location = / { rewrite ^ /index.html last; }".into(),
+                    None => "location = / { rewrite ^ /index.html last; }\n        location / { return 403; }".into(),
                 };
                 std::fs::write(
                     &config,
@@ -247,7 +250,6 @@ http {{
             {symlink_policy}
         }}
         {php}
-        location / {{ return 403; }}
     }}
 }}
 "#,
@@ -263,7 +265,7 @@ http {{
                 validate_web_config(&record.executable, data, &args, &["-t"]).await?;
                 manifest.args = args.into_iter().map(LaunchArg::from).collect();
             }
-            "apache" if cfg!(windows) => {
+            "apache" if crate::supports_apache(&record) => {
                 if !manifest.args.is_empty() {
                     bail!("Apache static projects use generated configuration");
                 }
@@ -279,18 +281,44 @@ http {{
                     }
                     Ok(format!("\"{}\"", path.replace('\\', "/")))
                 };
-                let server_root = quote(server_root)?;
                 let public = quote(&public)?;
                 let pid = quote(&data.join("httpd.pid"))?;
                 let error_log = quote(&data.join("httpd-error.log"))?;
+                let runtime_dir = quote(data)?;
+                let (modules, suffix, types) = if cfg!(target_os = "macos") {
+                    (
+                        server_root.join("Frameworks"),
+                        "dylib",
+                        server_root.join("Resources/runtimes/apache/mime.types"),
+                    )
+                } else {
+                    (
+                        server_root.join("modules"),
+                        "so",
+                        server_root.join("conf/mime.types"),
+                    )
+                };
+                let module = |name: &str| -> Result<String> {
+                    Ok(format!(
+                        "LoadModule {name}_module {}",
+                        quote(&modules.join(format!("mod_{name}.{suffix}")))?
+                    ))
+                };
+                let mut main_modules = vec![module("authz_core")?, module("dir")?, module("mime")?];
+                if cfg!(target_os = "macos") {
+                    main_modules.insert(0, module("mpm_prefork")?);
+                }
+                let main_modules = main_modules.join("\n");
+                let types = quote(&types)?;
+                let server_root = quote(server_root)?;
                 let config = data.join("httpd.conf");
                 let (proxy_modules, index, handler) = match backend {
                     Some(backend) => (
-                        "LoadModule proxy_module modules/mod_proxy.so\nLoadModule proxy_fcgi_module modules/mod_proxy_fcgi.so\nProxyRequests Off\nProxyFCGIBackendType GENERIC",
+                        format!("{}\n{}\nProxyRequests Off\nProxyFCGIBackendType GENERIC", module("proxy")?, module("proxy_fcgi")?),
                         "index.php",
                         format!("<LocationMatch \"^/index[.]php$\">\n    Require all granted\n    SetHandler \"proxy:fcgi://127.0.0.1:{backend}/\"\n    ProxyFCGISetEnvIf \"true\" SCRIPT_FILENAME \"{}/index.php\"\n</LocationMatch>", public.trim_matches('"')),
                     ),
-                    None => ("", "index.html", String::new()),
+                    None => (String::new(), "index.html", String::new()),
                 };
                 let fallback = if backend.is_some() {
                     "FallbackResource /index.php"
@@ -302,11 +330,10 @@ http {{
                     format!(
                         r#"ServerRoot {server_root}
 ServerName localhost
-LoadModule authz_core_module modules/mod_authz_core.so
-LoadModule dir_module modules/mod_dir.so
-LoadModule mime_module modules/mod_mime.so
-TypesConfig conf/mime.types
+{main_modules}
+TypesConfig {types}
 {proxy_modules}
+DefaultRuntimeDir {runtime_dir}
 PidFile {pid}
 ErrorLog {error_log}
 DocumentRoot {public}
@@ -353,6 +380,14 @@ DocumentRoot {public}
                 std::fs::write(&ini,format!("; Generated isolated Dockon PHP configuration\n[PHP]\nextension_dir=\"{extension}\"\nsession.save_path=\"{private}\"\nupload_tmp_dir=\"{private}\"\nsys_temp_dir=\"{private}\"\ndisplay_errors=On\nlog_errors=On\n"))?;
                 let mut config = std::fs::OpenOptions::new().append(true).open(&ini)?;
                 use std::io::Write;
+                if cfg!(target_os = "macos") && record.source == "dockon_bundle" {
+                    let ca = bin
+                        .parent()
+                        .context("Missing macOS application bundle")?
+                        .join("Resources/runtimes/ca-certificates.pem");
+                    let ca = ca.to_str().context("Invalid CA certificate path")?;
+                    writeln!(config, "openssl.cafile=\"{ca}\"\ncurl.cainfo=\"{ca}\"")?;
+                }
                 for extension in crate::projects::php_extensions(&record.root) {
                     writeln!(config, "extension={extension}")?;
                 }
@@ -572,8 +607,12 @@ fn web_public(root: &Path) -> Result<std::path::PathBuf> {
     } else {
         "public"
     };
+    web_public_dir(&root, folder)
+}
+
+fn web_public_dir(root: &Path, folder: &str) -> Result<std::path::PathBuf> {
     let public = dunce::canonicalize(root.join(folder))?;
-    if !public.is_dir() || !public.starts_with(&root) || public == root {
+    if !public.is_dir() || !public.starts_with(root) || public == root {
         bail!("The public directory must be inside the project root");
     }
     #[cfg(windows)]
@@ -670,4 +709,124 @@ async fn validate_web_config(
         bail!("Web server configuration rejected: {diagnostic}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("dockon-profiles-{label}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn web_public_resolves_public_or_webroot_and_rejects_escapes() {
+        let base = TempDir::new("web-public");
+        let project = base.0.join("project");
+        let public = project.join("public");
+        std::fs::create_dir_all(&public).unwrap();
+        assert_eq!(
+            web_public(&project).unwrap(),
+            dunce::canonicalize(&public).unwrap()
+        );
+
+        let cake = base.0.join("cake");
+        let webroot = cake.join("webroot");
+        std::fs::create_dir_all(&webroot).unwrap();
+        std::fs::write(webroot.join("index.php"), "<?php").unwrap();
+        assert_eq!(
+            web_public(&cake).unwrap(),
+            dunce::canonicalize(&webroot).unwrap()
+        );
+
+        let empty = base.0.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(web_public(&empty).is_err());
+
+        let file_public = base.0.join("file-public");
+        std::fs::create_dir_all(&file_public).unwrap();
+        std::fs::write(file_public.join("public"), "not a directory").unwrap();
+        assert!(web_public(&file_public).is_err());
+
+        let outside = base.0.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let canonical_project = dunce::canonicalize(&project).unwrap();
+        assert!(web_public_dir(&canonical_project, "../outside").is_err());
+        assert!(web_public_dir(&canonical_project, ".").is_err());
+
+        #[cfg(unix)]
+        {
+            let escaped = base.0.join("escaped");
+            std::fs::create_dir_all(&escaped).unwrap();
+            std::os::unix::fs::symlink(&outside, escaped.join("public")).unwrap();
+            assert!(web_public(&escaped).is_err());
+        }
+    }
+
+    #[test]
+    fn php_backend_accepts_loopback_and_rejects_non_loopback() {
+        let empty = BTreeMap::new();
+        assert_eq!(php_backend(&empty).unwrap(), None);
+
+        let mut no_php = BTreeMap::new();
+        no_php.insert(
+            "DOCKON_SERVICES".into(),
+            r#"{"redis":{"host":"127.0.0.1","port":6379}}"#.into(),
+        );
+        assert_eq!(php_backend(&no_php).unwrap(), None);
+
+        let mut valid = BTreeMap::new();
+        valid.insert(
+            "DOCKON_SERVICES".into(),
+            r#"{"php-cgi":{"host":"127.0.0.1","port":9001}}"#.into(),
+        );
+        assert_eq!(php_backend(&valid).unwrap(), Some(9001));
+
+        for invalid in [
+            r#"{"php-cgi":{"host":"0.0.0.0","port":9001}}"#,
+            r#"{"php-cgi":{"host":"192.168.1.10","port":9001}}"#,
+            r#"{"php-cgi":{"host":"localhost","port":9001}}"#,
+            r#"{"php-cgi":{"host":"127.0.0.1","port":0}}"#,
+            r#"{"php-cgi":{"host":"127.0.0.1","port":70000}}"#,
+            "not-json",
+        ] {
+            let mut env = BTreeMap::new();
+            env.insert("DOCKON_SERVICES".into(), invalid.into());
+            assert!(
+                php_backend(&env).is_err(),
+                "expected rejection for DOCKON_SERVICES={invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn web_path_normalizes_separators_and_rejects_injection_chars() {
+        assert_eq!(
+            web_path(Path::new(r"C:\dockon\app\public")).unwrap(),
+            "C:/dockon/app/public"
+        );
+        for bad in [
+            r#"C:\dockon\"bad""#,
+            "C:/dockon/bad\nline",
+            "C:/dockon/bad\rline",
+            "C:/dockon/$variable",
+        ] {
+            assert!(
+                web_path(Path::new(bad)).is_err(),
+                "expected rejection for path {bad:?}"
+            );
+        }
+    }
 }

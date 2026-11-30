@@ -1,0 +1,54 @@
+name: Feature Request
+description: Propose a new feature, runtime, template, or workflow improvement for Dockon
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement to Dockon! Clear problem statements help maintainers evaluate design fit and security boundaries.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What problem, missing capability, or workflow friction are you trying to solve?
+      placeholder: "Describe the workflow pain point or limitation..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: How would you like Dockon to behave? Include any UI, CLI, or `dockon.json` details if relevant.
+      placeholder: "Describe the ideal behavior or interface..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: platforms_runtimes
+    attributes:
+      label: Target Platforms & Runtimes
+      description: Which OSes, web servers, languages, SDKs, or databases does this apply to?
+      placeholder: "e.g., Windows x64, macOS arm64, Linux; PHP 8.4 + Nginx; PostgreSQL 17"
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered & Additional Context
+      description: Any workarounds you currently use, links to related issues/ADRs, or design notes.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution Willingness
+      options:
+        - label: I am interested in helping implement this feature via a Pull Request.
+          required: false
+        - label: I am willing to test a preview build or PR for this feature.
+          required: false

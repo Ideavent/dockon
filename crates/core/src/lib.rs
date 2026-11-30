@@ -1073,4 +1073,200 @@ mod tests {
         )
         .is_err());
     }
+
+    fn valid_preset() -> ProjectPreset {
+        ProjectPreset {
+            schema_version: 1,
+            name: "Laravel + Postgres".into(),
+            runtime: Some(PortableRuntime {
+                runtime: "php".into(),
+                version: "8.4.5".into(),
+            }),
+            php_cgi: Some(PortableRuntime {
+                runtime: "php-cgi".into(),
+                version: "8.4.5+nts".into(),
+            }),
+            composer: Some(PortableRuntime {
+                runtime: "composer".into(),
+                version: "2.8.1".into(),
+            }),
+            java: None,
+            android_tools: None,
+            database: Some("postgres".into()),
+            mail: true,
+            https: true,
+            tasks: vec![ProjectTask::Dependencies, ProjectTask::LaravelQueue],
+        }
+    }
+
+    #[test]
+    fn project_preset_validation_accepts_valid_and_rejects_invalid_configs() {
+        let base = valid_preset();
+        base.validate().unwrap();
+
+        let mut mysql = base.clone();
+        mysql.database = Some("mysql".into());
+        mysql.validate().unwrap();
+
+        let mut no_db = base.clone();
+        no_db.database = None;
+        no_db.tasks = vec![
+            ProjectTask::Dependencies,
+            ProjectTask::LaravelQueue,
+            ProjectTask::NodeDev,
+            ProjectTask::Tests,
+        ];
+        no_db.validate().unwrap();
+
+        let mut bad_schema = base.clone();
+        bad_schema.schema_version = 2;
+        assert!(bad_schema.validate().is_err());
+
+        for bad_name in ["", "   ", &"a".repeat(161), "bad\nname", "bad\0name"] {
+            let mut preset = base.clone();
+            preset.name = bad_name.into();
+            assert!(
+                preset.validate().is_err(),
+                "expected error for {bad_name:?}"
+            );
+        }
+
+        let mut too_many_tasks = base.clone();
+        too_many_tasks.tasks = vec![
+            ProjectTask::Dependencies,
+            ProjectTask::LaravelQueue,
+            ProjectTask::NodeDev,
+            ProjectTask::Tests,
+            ProjectTask::Tests,
+        ];
+        assert!(too_many_tasks.validate().is_err());
+
+        for disallowed in [ProjectTask::FlutterDevice, ProjectTask::FlutterEmulator] {
+            let mut preset = base.clone();
+            preset.tasks = vec![disallowed];
+            assert!(preset.validate().is_err());
+        }
+
+        for bad_db in ["sqlite", "mariadb", "mongodb", ""] {
+            let mut preset = base.clone();
+            preset.database = Some(bad_db.into());
+            assert!(preset.validate().is_err());
+        }
+
+        for (rt, ver) in [
+            ("", "1.0.0"),
+            ("PHP", "8.4.5"),
+            ("php_cgi", "8.4.5"),
+            (&"a".repeat(25), "1.0.0"),
+            ("php", ""),
+            ("php", &"1".repeat(65)),
+            ("php", "8.4.5;id"),
+            ("php", "8.4 5"),
+        ] {
+            let mut preset = base.clone();
+            preset.runtime = Some(PortableRuntime {
+                runtime: rt.into(),
+                version: ver.into(),
+            });
+            assert!(
+                preset.validate().is_err(),
+                "expected error for ({rt:?}, {ver:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn router_settings_aliases_handle_workspace_and_webmail_routing() {
+        let project = Project {
+            manifest: Manifest {
+                schema_version: 1,
+                id: "my_shop".into(),
+                name: "My Shop".into(),
+                root: PathBuf::from("/workspace/My-Shop"),
+                executable: PathBuf::from("/usr/bin/node"),
+                provider: Provider::Native,
+                container: None,
+                args: vec![],
+                runtime: None,
+                startup_timeout_seconds: 30,
+                port: 0,
+                health: HealthCheck::default(),
+                services: vec![],
+                tools: ProjectTools::default(),
+                tasks: vec![],
+                template: None,
+            },
+            state: State::Running,
+            pid: Some(1234),
+            port: Some(3000),
+            error: None,
+            container_id: None,
+            services: vec![],
+        };
+
+        let matching_route = ProjectRoute {
+            project_id: "my_shop".into(),
+            domain: "my-shop.test".into(),
+            https: false,
+        };
+        let settings = RouterSettings {
+            runtime_installation: "caddy-1".into(),
+            http_port: 8080,
+            https_port: 8443,
+            domain_suffix: default_domain_suffix(),
+            default_https: false,
+            routes: vec![matching_route.clone()],
+        };
+        assert_eq!(
+            settings.workspace_alias(&matching_route, &project),
+            Some("my-shop.localhost".into())
+        );
+        assert_eq!(
+            settings.webmail_alias(&matching_route, &project),
+            "webmail.my-shop.localhost"
+        );
+
+        let custom_route = ProjectRoute {
+            project_id: "my_shop".into(),
+            domain: "shop.example.test".into(),
+            https: true,
+        };
+        assert_eq!(settings.workspace_alias(&custom_route, &project), None);
+        assert_eq!(
+            settings.webmail_alias(&custom_route, &project),
+            "webmail.my-shop.localhost"
+        );
+
+        let conflicting = RouterSettings {
+            routes: vec![
+                matching_route.clone(),
+                ProjectRoute {
+                    project_id: "other".into(),
+                    domain: "my-shop.localhost".into(),
+                    https: false,
+                },
+            ],
+            ..settings
+        };
+        assert_eq!(conflicting.workspace_alias(&matching_route, &project), None);
+    }
+
+    #[test]
+    fn project_smtp_ip_is_deterministic_and_in_loopback_range() {
+        let first = project_smtp_ip("laravel-demo");
+        assert_eq!(first, project_smtp_ip("laravel-demo"));
+        assert!(first.is_loopback());
+
+        let mut seen = std::collections::BTreeSet::new();
+        for id in ["alpha", "beta", "gamma", "laravel-demo", "shop_01"] {
+            let ip = project_smtp_ip(id);
+            let octets = ip.octets();
+            assert_eq!(octets[0], 127);
+            assert!((128..=191).contains(&octets[1]));
+            assert_ne!(ip, std::net::Ipv4Addr::LOCALHOST);
+            assert_ne!(ip, WINDOWS_WEBMAIL_IP);
+            seen.insert(ip);
+        }
+        assert_eq!(seen.len(), 5);
+    }
 }

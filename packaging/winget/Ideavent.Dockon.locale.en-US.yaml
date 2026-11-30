@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+
+PackageIdentifier: Ideavent.Dockon
+PackageVersion: 0.1.13
+PackageLocale: en-US
+Publisher: Ideavent
+PublisherUrl: https://ideavent.tr
+PublisherSupportUrl: https://github.com/Ideavent/dockon/issues
+Author: Ideavent
+PackageName: Dockon
+PackageUrl: https://github.com/Ideavent/dockon
+License: MIT
+LicenseUrl: https://github.com/Ideavent/dockon/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Ideavent
+CopyrightUrl: https://github.com/Ideavent/dockon/blob/main/LICENSE
+ShortDescription: Free, zero-Docker local development environment manager for per-project runtimes, databases, and .test HTTPS routing.
+Description: |-
+  Dockon is an open-source, cross-platform desktop manager for native local development environments built with Rust and Tauri 2.
+  Manage isolated side-by-side runtimes and SDKs (PHP, Node.js, Python, Go, .NET, Java, Flutter), live-switchable web servers (Apache, Nginx, Caddy, PHP built-in), per-project PostgreSQL and MySQL instances with SQL snapshots, Redis, Memcached, Mailpit local email capture, and automatic .test local HTTPS domains without Docker overhead or global PATH mutation.
+Moniker: dockon
+Tags:
+  - developer-tools
+  - local-development
+  - php
+  - nodejs
+  - python
+  - caddy
+  - nginx
+  - apache
+  - postgresql
+  - mysql
+  - tauri
+  - rust
+ReleaseNotes: First public open-source release of Dockon.
+ReleaseNotesUrl: https://github.com/Ideavent/dockon/releases/tag/v0.1.13
+Documentations:
+  - DocumentLabel: Documentation
+    DocumentUrl: https://github.com/Ideavent/dockon#readme
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
